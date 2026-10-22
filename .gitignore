@@ -40,5 +40,10 @@ Thumbs.db
 .vscode/
 .idea/
 
-# original planning doc (kept locally, not needed in repo history noise)
-CreditFlow-Build-Plan.md.pdf
+# local-only notes and agent config
+CLAUDE.md
+AGENTS.md
+*_SPEC.md
+*Build-Plan*.pdf
+docs/interview-prep.md
+docs/build-plan.md

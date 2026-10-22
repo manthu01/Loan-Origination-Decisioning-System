@@ -1,6 +1,6 @@
 # CreditFlow — Digital Loan Origination & Credit Decisioning Platform
 
-> [Design doc](docs/design-doc.md) · [Build plan](docs/build-plan.md) · [Measured metrics](docs/measured-metrics.md) · [Interview prep](docs/interview-prep.md)
+> [Design doc](docs/design-doc.md) · [Measured metrics](docs/measured-metrics.md)
 
 A loan application arrives through an API. It is deduplicated, KYC-validated, enriched
 with bureau data, evaluated against a versioned policy rule set, scored by a credit risk
@@ -20,14 +20,14 @@ Fully built and verified end to end against a real Postgres/Redis/scoring-servic
 in a running browser, not just unit tests: the scorecard, the scoring service, the rules
 engine + versioned policy + what-if simulator, the full orchestration pipeline, the
 hash-chained audit log + replay, and the credit-ops console. Seeded with 500+ applications
-run through the real pipeline for demo content. See [`docs/build-plan.md`](docs/build-plan.md)
-for the phase-by-phase history, including two real bugs found by using the built system
-and fixed along the way.
+run through the real pipeline for demo content. See the
+[engineering notes](docs/design-doc.md#engineering-notes--bugs-found) in the design doc
+for bugs found by using the built system and how they were fixed.
 
 Known gaps: only the `PL` product has a seeded policy (`BL`/`AUTO` policies would need
 their own rule sets — the engine supports it, none are authored); the applicant portal
-was cut per the build plan's own priority order (Swagger/the console's queue is the front
-door); no cloud deployment is provisioned (Docker Compose + CI are real, standing up
+was deprioritized behind the core decisioning work (Swagger/the console's queue is the
+front door); no cloud deployment is provisioned (Docker Compose + CI are real, standing up
 Vercel/Render/Neon/Upstash accounts needs credentials this repo doesn't hold).
 
 ## Architecture
@@ -51,9 +51,7 @@ scripts/
   seed.js            Seeds realistic applications through the real pipeline
 docs/
   design-doc.md
-  build-plan.md
   measured-metrics.md
-  interview-prep.md
 ```
 
 ## Local setup
@@ -106,31 +104,3 @@ nothing here is close to sustaining today, but the bottleneck ordering is:
 
 Full write-up with the actual numbers this reasoning is based on:
 [`docs/measured-metrics.md`](docs/measured-metrics.md).
-
-## Resume entry
-
-Substitute your own live-demo link once deployed; every other number below is measured,
-not aspirational (see [`docs/measured-metrics.md`](docs/measured-metrics.md) and
-[`ml/scorecard/MODEL_CARD.md`](ml/scorecard/MODEL_CARD.md) for how).
-
-> **CreditFlow — Digital Loan Origination & Credit Decisioning Platform** ([GitHub](https://github.com/manthu01/Loan-Origination-Decisioning-System))
-> Next.js, NestJS, TypeScript, FastAPI, Python, PostgreSQL, Prisma, Redis, Docker, scikit-learn, XGBoost
->
-> Architected an end-to-end loan origination system processing applications through a
-> configurable decisioning pipeline — deduplication, KYC validation, bureau enrichment
-> with circuit-breaker fallback, rule evaluation, and risk scoring — returning
-> APPROVE/REFER/DECLINE outcomes with adverse-action reason codes, FOIR-derived limits,
-> and risk-grade-based pricing.
->
-> Built a versioned JSON-DSL policy engine (safe expression evaluation, no `eval`)
-> enabling credit-policy changes without redeployment under maker-checker approval,
-> paired with a what-if simulator that replays historical applications against draft
-> policies in 417ms and reports swap-set composition before activation.
->
-> Developed a WOE/IV-based logistic scorecard (KS 0.305, Gini 0.420, AUC 0.710,
-> validated out-of-time) with PDO point scaling and point-delta-derived reason codes,
-> running an XGBoost challenger in shadow mode for champion/challenger evaluation
-> (Pearson r = 0.96 on live-scored pairs); implemented a SHA-256 hash-chained
-> append-only audit log enabling deterministic decision replay against the exact policy
-> and model version in force — including diagnosing and fixing a Postgres jsonb
-> serialization bug that could otherwise produce false tamper verdicts.

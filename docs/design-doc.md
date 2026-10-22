@@ -13,14 +13,14 @@ manually review referred cases under maker-checker approval.
 
 ## Why each piece matters to a bank
 
-| Component | Why a bank interviewer cares |
+| Component | Why a bank cares |
 |---|---|
 | Policy as versioned data, not code | Credit policy changes weekly. Redeploying the app for a threshold change is a non-starter in a regulated institution. |
 | What-if simulator | No credit head approves a policy change without knowing the projected approval-rate and bad-rate impact. |
 | Reason codes on every decline | Regulatory requirement for adverse-action communication, and the most common reason black-box models get rejected in lending. |
 | WOE/IV scorecard over raw XGBoost | Explainability and regulatory defensibility. The industry still ships logistic regression for exactly this reason. |
 | Hash-chained audit log | Auditability. An inspection asks "why was this customer declined in March" and you must be able to answer exactly. |
-| Idempotency keys | A retried application must not create a duplicate loan. Basic in payments, rarely done in student projects. |
+| Idempotency keys | A retried application must not create a duplicate loan. Basic in payments, often skipped elsewhere. |
 | Maker-checker on manual overrides | Standard segregation-of-duties control in every bank. |
 
 ## Architecture
@@ -71,7 +71,40 @@ See [`packages/db/prisma/schema.prisma`](../packages/db/prisma/schema.prisma) fo
 full schema. `DecisionEvent` is append-only by convention and by a Postgres rule that
 rejects `UPDATE`/`DELETE` — see the migration that adds it.
 
-## Full build plan
+## What's simulated vs. real
 
-See [`docs/build-plan.md`](./build-plan.md) for the phase-by-phase plan and what's
-simulated vs. real in this implementation.
+- **Bureau service**: mocked (200–800ms latency, 2% timeout rate, 1% 500-error rate). The
+  point is exercising the bureau's failure modes (circuit breaker, fallback), not a real
+  bureau integration.
+- **Credit dataset**: the scorecard pipeline is written against the Home Credit Default
+  Risk schema (`application_train.csv` + `bureau.csv`) and uses it when present under
+  `ml/scorecard/data/`. A synthetic generator with the same schema and realistic feature
+  correlations ships alongside it, so the pipeline runs without a Kaggle account.
+- **Deployment**: Docker Compose and CI configs are real; standing up Vercel / Render /
+  Neon / Upstash accounts is a manual step, since it needs real cloud credentials.
+- **Multi-product policy**: the rules engine and data model support any product
+  (`PL`/`BL`/`AUTO`), but only `PL` has a seeded policy, which is why `scripts/seed.js`
+  only submits `PL` applications. Authoring `BL`/`AUTO` policies is a content task; the
+  plumbing is there.
+
+## Engineering notes / bugs found
+
+Each component was verified against a real running stack (Postgres, Redis, the actual
+scoring service, and a real browser for the console), not only unit tests. These bugs
+surfaced that way:
+
+- **False tamper verdicts from jsonb float round-tripping.** With audit payloads in
+  `jsonb` columns, Postgres re-serializes the numbers on read, so a float like
+  `2000/120000` could come back as a different decimal string than the one that was
+  hashed, and an untouched row would fail chain verification. Fix: store event payloads as
+  pre-canonicalized text so re-hashing reproduces the original bytes. Details in
+  [`apps/orchestrator/README.md`](../apps/orchestrator/README.md).
+- **Policy simulator missing the derived `age` field.** The simulator replayed historical
+  applicant context without the server-derived `age`, so every `AGE_*` rule failed on every
+  record. Fix: age derivation moved into a shared helper (`common/date.ts`) used by the
+  live pipeline, replay, and the simulator.
+- **Replay ignoring scorecard reason codes.** Replay didn't merge the scorecard's reason
+  codes into its comparison, so every `REFER`/`DECLINE` showed a spurious divergence. Fix:
+  shared `common/reason-codes.ts` used by both persist and replay.
+
+The last two are covered by regression tests.
