@@ -1,4 +1,5 @@
 import type { Metadata } from 'next';
+import { AuthGate, AuthProvider } from '@/components/AuthProvider';
 import { Nav } from '@/components/Nav';
 import './globals.css';
 
@@ -11,8 +12,12 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
   return (
     <html lang="en">
       <body>
-        <Nav />
-        <main className="mx-auto max-w-6xl px-4 py-6">{children}</main>
+        <AuthProvider>
+          <Nav />
+          <main className="mx-auto max-w-6xl px-4 py-6">
+            <AuthGate>{children}</AuthGate>
+          </main>
+        </AuthProvider>
       </body>
     </html>
   );

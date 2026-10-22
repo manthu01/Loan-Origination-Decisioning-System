@@ -1,11 +1,27 @@
 'use client';
 
 import Link from 'next/link';
+import { useRouter } from 'next/navigation';
 import { useEffect, useState } from 'react';
 import { api, QueueResponse } from '@/lib/api';
+import { can } from '@/lib/roles';
+import { useAuth } from '@/components/AuthProvider';
 import { OutcomeBadge } from '@/components/OutcomeBadge';
 
 export default function QueuePage() {
+  const { user } = useAuth();
+  const router = useRouter();
+  const allowed = can(user, 'viewQueue');
+
+  // viewers land on the dashboard; the queue carries applicant PII they can't see
+  useEffect(() => {
+    if (!allowed) router.replace('/dashboard');
+  }, [allowed, router]);
+
+  return allowed ? <Queue /> : null;
+}
+
+function Queue() {
   const [status, setStatus] = useState('');
   const [outcome, setOutcome] = useState('');
   const [reasonCode, setReasonCode] = useState('');

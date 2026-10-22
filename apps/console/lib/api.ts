@@ -1,4 +1,4 @@
-const API_BASE_URL = process.env.NEXT_PUBLIC_API_BASE_URL ?? 'http://localhost:3001';
+import { API_BASE_URL, getAccessToken, refreshSession } from './session';
 
 export class ApiError extends Error {
   constructor(
@@ -9,12 +9,26 @@ export class ApiError extends Error {
   }
 }
 
-async function request<T>(path: string, init?: RequestInit): Promise<T> {
-  const response = await fetch(`${API_BASE_URL}${path}`, {
+function send(path: string, init?: RequestInit) {
+  const token = getAccessToken();
+  return fetch(`${API_BASE_URL}${path}`, {
     ...init,
-    headers: { 'Content-Type': 'application/json', ...init?.headers },
+    headers: {
+      'Content-Type': 'application/json',
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      ...init?.headers,
+    },
     cache: 'no-store',
   });
+}
+
+async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  let response = await send(path, init);
+  // access tokens live 15 minutes; on expiry refresh once (cookie-based) and retry. If the
+  // refresh fails the session is cleared and AuthGate sends the user to /login.
+  if (response.status === 401 && (await refreshSession())) {
+    response = await send(path, init);
+  }
   if (!response.ok) {
     const body = await response.text();
     let message = body;
@@ -93,8 +107,42 @@ export interface ApplicationDetail {
     overriddenById: string | null;
     overrideJustification: string | null;
     createdAt: string;
+    overrideProposals: OverrideProposal[];
   }>;
   events: DecisionEventRow[];
+}
+
+export interface UserRef {
+  id: string;
+  username: string;
+  displayName: string;
+}
+
+export interface OverrideProposal {
+  id: string;
+  decisionId: string;
+  proposedOutcome: 'APPROVE' | 'DECLINE';
+  justification: string;
+  status: 'PENDING' | 'APPROVED' | 'REJECTED';
+  proposedById: string;
+  proposedBy: UserRef;
+  reviewedById: string | null;
+  reviewedBy: UserRef | null;
+  reviewNote: string | null;
+  createdAt: string;
+  reviewedAt: string | null;
+}
+
+export interface PendingProposal extends OverrideProposal {
+  decision: {
+    id: string;
+    applicationId: string;
+    outcome: Outcome;
+    score: number;
+    riskGrade: string;
+    reasonCodes: string[];
+    application: { product: string; requestedAmount: string; applicant: { fullName: string } };
+  };
 }
 
 export interface PolicyRule {
@@ -110,9 +158,14 @@ export interface Policy {
   version: string;
   product: string;
   rules: PolicyRule[];
-  status: 'DRAFT' | 'ACTIVE' | 'RETIRED';
+  status: 'DRAFT' | 'ACTIVE' | 'RETIRED' | 'REJECTED';
   createdBy: string;
+  createdByName: string | null;
   approvedBy: string | null;
+  approvedByName: string | null;
+  rejectedBy: string | null;
+  rejectedByName: string | null;
+  rejectionReason: string | null;
   activatedAt: string | null;
   retiredAt: string | null;
   createdAt: string;
@@ -133,6 +186,7 @@ export interface ReplayResult {
   modelVersion: string;
   matches: boolean;
   differences: Array<{ field: string; original: unknown; replayed: unknown }>;
+  override: { pipelineOutcome: string; overriddenOutcome: string; proposedById: string | null; approvedById: string | null } | null;
 }
 
 export interface DashboardStats {
@@ -147,6 +201,14 @@ export interface DashboardStats {
 
 // ---- API calls --------------------------------------------------------------------------
 
+/** Fired after any override proposal changes, so the nav's pending-approvals badge can re-count. */
+export const PROPOSALS_CHANGED = 'creditflow:proposals-changed';
+
+function notifyProposalsChanged<T>(result: T): T {
+  window.dispatchEvent(new Event(PROPOSALS_CHANGED));
+  return result;
+}
+
 export const api = {
   queue: (params: Record<string, string | undefined>) => {
     const qs = new URLSearchParams(Object.entries(params).filter(([, v]) => v) as [string, string][]);
@@ -155,14 +217,27 @@ export const api = {
   application: (id: string) => request<ApplicationDetail>(`/applications/${id}`),
   policies: (product?: string) => request<Policy[]>(`/policy${product ? `?product=${product}` : ''}`),
   policy: (version: string) => request<Policy>(`/policy/${version}`),
-  createPolicy: (dto: { version: string; product: string; createdBy: string; rules: PolicyRule[] }) =>
+  // the author/approver is whoever is signed in -- the API rejects bodies that name one
+  createPolicy: (dto: { version: string; product: string; rules: PolicyRule[] }) =>
     request<Policy>('/policy', { method: 'POST', body: JSON.stringify(dto) }),
-  activatePolicy: (version: string, approvedBy: string) =>
-    request<Policy>(`/policy/${version}/activate`, { method: 'POST', body: JSON.stringify({ approvedBy }) }),
+  activatePolicy: (version: string) => request<Policy>(`/policy/${version}/activate`, { method: 'POST' }),
+  rejectPolicy: (version: string, reason: string) =>
+    request<Policy>(`/policy/${version}/reject`, { method: 'POST', body: JSON.stringify({ reason }) }),
   simulate: (dto: { product: string; rules: PolicyRule[]; sampleSize?: number }) =>
     request<SimulationResult>('/policy/simulate', { method: 'POST', body: JSON.stringify(dto) }),
-  override: (decisionId: string, dto: { newOutcome: 'APPROVE' | 'DECLINE'; justification: string; proposedBy: string; approvedBy: string }) =>
-    request(`/decisions/${decisionId}/override`, { method: 'POST', body: JSON.stringify(dto) }),
+  proposeOverride: (decisionId: string, dto: { proposedOutcome: 'APPROVE' | 'DECLINE'; justification: string }) =>
+    request<OverrideProposal>(`/decisions/${decisionId}/override-proposals`, { method: 'POST', body: JSON.stringify(dto) }).then(
+      notifyProposalsChanged,
+    ),
+  pendingProposals: () => request<PendingProposal[]>('/override-proposals?status=PENDING'),
+  approveProposal: (id: string, note?: string) =>
+    request<OverrideProposal>(`/override-proposals/${id}/approve`, { method: 'POST', body: JSON.stringify(note ? { note } : {}) }).then(
+      notifyProposalsChanged,
+    ),
+  rejectProposal: (id: string, note: string) =>
+    request<OverrideProposal>(`/override-proposals/${id}/reject`, { method: 'POST', body: JSON.stringify({ note }) }).then(
+      notifyProposalsChanged,
+    ),
   replay: (decisionId: string) => request<ReplayResult>(`/decisions/${decisionId}/replay`, { method: 'POST' }),
   verifyChain: () => request<{ valid: boolean; firstBreakId: string | null }>('/audit/verify'),
   stats: (product?: string, days?: number) => {

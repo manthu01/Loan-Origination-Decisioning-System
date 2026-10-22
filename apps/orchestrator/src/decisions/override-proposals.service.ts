@@ -136,7 +136,17 @@ export class OverrideProposalsService {
       where: { ...(filters.status ? { status: filters.status } : {}), ...(filters.decisionId ? { decisionId: filters.decisionId } : {}) },
       include: {
         ...PROPOSAL_INCLUDE,
-        decision: { select: { id: true, applicationId: true, outcome: true, score: true, riskGrade: true, reasonCodes: true } },
+        decision: {
+          select: {
+            id: true,
+            applicationId: true,
+            outcome: true,
+            score: true,
+            riskGrade: true,
+            reasonCodes: true,
+            application: { select: { product: true, requestedAmount: true, applicant: { select: { fullName: true } } } },
+          },
+        },
       },
       orderBy: { createdAt: 'desc' },
       take: 200,

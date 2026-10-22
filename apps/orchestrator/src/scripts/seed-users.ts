@@ -11,11 +11,11 @@ import * as bcrypt from 'bcryptjs';
 import { BCRYPT_ROUNDS } from '../auth/auth.service';
 
 export const SEED_USERS: { username: string; displayName: string; role: UserRole }[] = [
-  { username: 'analyst1', displayName: 'Analyst A', role: 'ANALYST' },
-  { username: 'analyst2', displayName: 'Analyst B', role: 'ANALYST' },
-  { username: 'manager1', displayName: 'Credit Manager', role: 'CREDIT_MANAGER' },
-  { username: 'policy1', displayName: 'Policy Admin', role: 'POLICY_ADMIN' },
-  { username: 'viewer1', displayName: 'Viewer', role: 'VIEWER' },
+  { username: 'analyst1', displayName: 'Asha Rao', role: 'ANALYST' },
+  { username: 'analyst2', displayName: 'Ben Thomas', role: 'ANALYST' },
+  { username: 'manager1', displayName: 'Meera Iyer', role: 'CREDIT_MANAGER' },
+  { username: 'policy1', displayName: 'Dev Patel', role: 'POLICY_ADMIN' },
+  { username: 'viewer1', displayName: 'Vik Sharma', role: 'VIEWER' },
 ];
 
 function seedPassword(): string {

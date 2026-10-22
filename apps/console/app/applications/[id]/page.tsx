@@ -3,7 +3,11 @@
 import { useEffect, useState } from 'react';
 import { useParams } from 'next/navigation';
 import { api, ApiError, ApplicationDetail, ReplayResult } from '@/lib/api';
+import { can, requires } from '@/lib/roles';
+import { useAuth } from '@/components/AuthProvider';
 import { OutcomeBadge } from '@/components/OutcomeBadge';
+import { ProposalSummary, ReviewActions } from '@/components/OverrideReview';
+import { RoleNotice } from '@/components/RoleNotice';
 
 const STAGE_LABELS: Record<string, string> = {
   DEDUPE: 'Dedupe',
@@ -14,10 +18,20 @@ const STAGE_LABELS: Record<string, string> = {
   LIMIT: 'Limit assignment',
   PRICE: 'Pricing',
   PERSIST: 'Persist decision',
-  OVERRIDE: 'Manual override',
+  OVERRIDE_PROPOSED: 'Override proposed',
+  OVERRIDE: 'Override approved',
+  OVERRIDE_REJECTED: 'Override rejected',
 };
 
+type Decision = ApplicationDetail['decisions'][number];
+
 export default function CaseDetailPage() {
+  const { user } = useAuth();
+  if (!can(user, 'viewQueue')) return <RoleNotice reason={requires('viewQueue')} />;
+  return <CaseDetail />;
+}
+
+function CaseDetail() {
   const params = useParams<{ id: string }>();
   const [data, setData] = useState<ApplicationDetail | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -107,7 +121,15 @@ export default function CaseDetailPage() {
           {replayResult && !('error' in replayResult) && (
             <div className={`mt-2 rounded-md p-2 text-xs ${replayResult.matches ? 'bg-green-50 text-green-800' : 'bg-red-50 text-red-800'}`}>
               {replayResult.matches ? (
-                'Matches stored decision exactly.'
+                <>
+                  Matches stored decision exactly.
+                  {replayResult.override && (
+                    <p className="mt-1 text-slate-600">
+                      Compared against the pipeline&apos;s own {replayResult.override.pipelineOutcome}; the stored{' '}
+                      {replayResult.override.overriddenOutcome} is an approved manual override.
+                    </p>
+                  )}
+                </>
               ) : (
                 <div>
                   <p className="font-semibold">Diverged:</p>
@@ -125,17 +147,7 @@ export default function CaseDetailPage() {
         </div>
       </div>
 
-      {decision?.outcome === 'REFER' && <ManualReview decisionId={decision.id} onDone={load} />}
-
-      {decision && (decision.overriddenById || decision.overrideProposedById) && (
-        <div className="card border-amber-200 bg-amber-50">
-          <h2 className="mb-1 text-xs font-semibold uppercase text-amber-700">Manually overridden</h2>
-          <p className="text-sm">
-            Proposed by <b>{decision.overrideProposedById}</b>, approved by <b>{decision.overriddenById}</b>.
-          </p>
-          <p className="mt-1 text-sm italic text-slate-600">&ldquo;{decision.overrideJustification}&rdquo;</p>
-        </div>
-      )}
+      {decision && <OverridePanel decision={decision} onDone={load} />}
 
       <div>
         <h2 className="mb-2 text-sm font-semibold">Pipeline trace</h2>
@@ -174,19 +186,71 @@ function Row({ k, v }: { k: string; v: React.ReactNode }) {
   );
 }
 
-function ManualReview({ decisionId, onDone }: { decisionId: string; onDone: () => void }) {
-  const [newOutcome, setNewOutcome] = useState<'APPROVE' | 'DECLINE'>('APPROVE');
+function OverridePanel({ decision, onDone }: { decision: Decision; onDone: () => void }) {
+  const pending = decision.overrideProposals.find((p) => p.status === 'PENDING');
+  const approved = decision.overrideProposals.find((p) => p.status === 'APPROVED');
+  const rejected = decision.overrideProposals.filter((p) => p.status === 'REJECTED');
+
+  return (
+    <>
+      {approved && (
+        <div className="card border-amber-200 bg-amber-50">
+          <h2 className="mb-1 text-xs font-semibold uppercase text-amber-700">Manually overridden to {approved.proposedOutcome}</h2>
+          <p className="text-sm">
+            Proposed by <b>{approved.proposedBy.displayName}</b>, approved by <b>{approved.reviewedBy?.displayName}</b>
+            {approved.reviewedAt && <span className="text-slate-500"> · {new Date(approved.reviewedAt).toLocaleString()}</span>}
+          </p>
+          <p className="mt-1 text-sm italic text-slate-600">&ldquo;{approved.justification}&rdquo;</p>
+          {approved.reviewNote && <p className="mt-1 text-xs text-slate-600">Reviewer note: {approved.reviewNote}</p>}
+        </div>
+      )}
+
+      {decision.outcome === 'REFER' &&
+        (pending ? (
+          <div className="card space-y-3 border-amber-200 bg-amber-50/60">
+            <h2 className="text-sm font-semibold">
+              Override to {pending.proposedOutcome} proposed, awaiting Credit Manager review
+            </h2>
+            <ProposalSummary proposal={pending} />
+            <ReviewActions proposalId={pending.id} proposerId={pending.proposedById} onDone={onDone} />
+          </div>
+        ) : (
+          <ProposeOverride decisionId={decision.id} onDone={onDone} />
+        ))}
+
+      {rejected.length > 0 && (
+        <div className="card">
+          <h2 className="mb-2 text-xs font-semibold uppercase text-slate-500">Rejected override proposals</h2>
+          <ul className="space-y-2 text-sm">
+            {rejected.map((p) => (
+              <li key={p.id}>
+                <b>{p.proposedBy.displayName}</b> proposed {p.proposedOutcome}: <i>&ldquo;{p.justification}&rdquo;</i>
+                <br />
+                <span className="text-xs text-slate-500">
+                  Rejected by {p.reviewedBy?.displayName}: {p.reviewNote}
+                </span>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+    </>
+  );
+}
+
+function ProposeOverride({ decisionId, onDone }: { decisionId: string; onDone: () => void }) {
+  const { user } = useAuth();
+  const [proposedOutcome, setProposedOutcome] = useState<'APPROVE' | 'DECLINE'>('APPROVE');
   const [justification, setJustification] = useState('');
-  const [proposedBy, setProposedBy] = useState('');
-  const [approvedBy, setApprovedBy] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const allowed = can(user, 'proposeOverride');
 
   async function submit() {
     setSubmitting(true);
     setError(null);
     try {
-      await api.override(decisionId, { newOutcome, justification, proposedBy, approvedBy });
+      await api.proposeOverride(decisionId, { proposedOutcome, justification });
       onDone();
     } catch (e) {
       setError(e instanceof ApiError ? e.message : String(e));
@@ -197,36 +261,38 @@ function ManualReview({ decisionId, onDone }: { decisionId: string; onDone: () =
 
   return (
     <div className="card border-amber-200 bg-amber-50/60">
-      <h2 className="mb-2 text-sm font-semibold">Manual review — override this REFER</h2>
+      <h2 className="mb-1 text-sm font-semibold">Manual review: propose an override for this REFER</h2>
       <p className="mb-3 text-xs text-slate-600">
-        Requires a mandatory justification and a maker-checker pair: the proposer and approver must be different people.
+        {allowed
+          ? 'Your proposal goes to a Credit Manager, who approves or rejects it. Justification is mandatory.'
+          : `${requires('proposeOverride')}. An analyst proposes; a different Credit Manager approves.`}
       </p>
-      <div className="grid gap-3 sm:grid-cols-4">
-        <div>
-          <label className="label">New outcome</label>
-          <select className="input" value={newOutcome} onChange={(e) => setNewOutcome(e.target.value as 'APPROVE' | 'DECLINE')}>
-            <option value="APPROVE">Approve</option>
-            <option value="DECLINE">Decline</option>
-          </select>
+      <fieldset disabled={!allowed} className="disabled:opacity-60">
+        <div className="grid gap-3 sm:grid-cols-4">
+          <div>
+            <label className="label">Proposed outcome</label>
+            <select className="input" value={proposedOutcome} onChange={(e) => setProposedOutcome(e.target.value as 'APPROVE' | 'DECLINE')}>
+              <option value="APPROVE">Approve</option>
+              <option value="DECLINE">Decline</option>
+            </select>
+          </div>
+          <div className="sm:col-span-3">
+            <label className="label">Justification (mandatory, min 10 characters)</label>
+            <textarea className="input" rows={2} value={justification} onChange={(e) => setJustification(e.target.value)} />
+          </div>
         </div>
-        <div>
-          <label className="label">Proposed by</label>
-          <input className="input" value={proposedBy} onChange={(e) => setProposedBy(e.target.value)} placeholder="analyst username" />
-        </div>
-        <div>
-          <label className="label">Approved by</label>
-          <input className="input" value={approvedBy} onChange={(e) => setApprovedBy(e.target.value)} placeholder="different username" />
-        </div>
-        <div className="flex items-end">
-          <button className="btn-primary w-full" disabled={submitting || !justification || !proposedBy || !approvedBy} onClick={submit}>
-            {submitting ? 'Submitting…' : 'Submit override'}
+        <div className="mt-3 flex items-center gap-3">
+          <button
+            className="btn-primary"
+            disabled={submitting || justification.trim().length < 10}
+            title={allowed ? undefined : requires('proposeOverride')}
+            onClick={submit}
+          >
+            {submitting ? 'Submitting…' : 'Propose override'}
           </button>
+          {!allowed && <span className="text-xs text-slate-500">{requires('proposeOverride')}</span>}
         </div>
-      </div>
-      <div className="mt-3">
-        <label className="label">Justification (mandatory, min 10 characters)</label>
-        <textarea className="input" rows={2} value={justification} onChange={(e) => setJustification(e.target.value)} />
-      </div>
+      </fieldset>
       {error && <p className="mt-2 text-xs text-red-700">{error}</p>}
     </div>
   );

@@ -226,7 +226,18 @@ export class ApplicationsService {
     const application = await this.prisma.application.findUnique({
       where: { id },
       include: {
-        decisions: { orderBy: { createdAt: 'desc' } },
+        decisions: {
+          orderBy: { createdAt: 'desc' },
+          include: {
+            overrideProposals: {
+              orderBy: { createdAt: 'desc' },
+              include: {
+                proposedBy: { select: { id: true, username: true, displayName: true } },
+                reviewedBy: { select: { id: true, username: true, displayName: true } },
+              },
+            },
+          },
+        },
         events: { orderBy: { id: 'asc' } },
       },
     });

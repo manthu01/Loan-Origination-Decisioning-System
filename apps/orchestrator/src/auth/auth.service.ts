@@ -9,6 +9,11 @@ import { AccessTokenPayload, AuthUser } from './auth.types';
 
 export const BCRYPT_ROUNDS = 12;
 
+// A rotated-away token presented again within this window is treated as two requests
+// from the same browser racing (two tabs loading at once), not as theft: that caller
+// just gets a 401 and retries with the cookie the winner set.
+const CONCURRENT_ROTATION_GRACE_MS = 10_000;
+
 // Compared against when the username doesn't exist, so a login attempt takes the same
 // time whether or not the account is real (no username enumeration by timing).
 const DUMMY_PASSWORD_HASH = bcrypt.hashSync('not-a-real-password', BCRYPT_ROUNDS);
@@ -55,8 +60,8 @@ export class AuthService {
 
   /** Single-use rotation. The claim is one conditional UPDATE on `revokedAt: null`, so two
    * concurrent refreshes with the same cookie can't both succeed. Presenting a token that
-   * was already rotated away means it was copied somewhere -- every session for that user
-   * is revoked. */
+   * was rotated away longer ago than the grace window means it was copied somewhere --
+   * every session for that user is revoked. */
   async rotateRefreshToken(rawToken: string): Promise<{ user: User; tokens: IssuedTokens }> {
     const tokenHash = hashToken(rawToken);
     const { count } = await this.prisma.refreshToken.updateMany({
@@ -66,7 +71,7 @@ export class AuthService {
 
     const record = await this.prisma.refreshToken.findUnique({ where: { tokenHash }, include: { user: true } });
     if (count === 0) {
-      if (record?.revokedAt) {
+      if (record?.revokedAt && Date.now() - record.revokedAt.getTime() > CONCURRENT_ROTATION_GRACE_MS) {
         await this.prisma.refreshToken.updateMany({
           where: { userId: record.userId, revokedAt: null },
           data: { revokedAt: new Date() },

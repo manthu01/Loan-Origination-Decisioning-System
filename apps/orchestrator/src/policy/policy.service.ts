@@ -122,14 +122,31 @@ export class PolicyService {
   async findByVersion(version: string) {
     const policy = await this.prisma.policyVersion.findUnique({ where: { version } });
     if (!policy) throw new NotFoundException(`policy version ${version} not found`);
-    return policy;
+    const [named] = await this.withUserNames([policy]);
+    return named;
   }
 
-  list(product?: string, status?: string) {
-    return this.prisma.policyVersion.findMany({
+  async list(product?: string, status?: string) {
+    const policies = await this.prisma.policyVersion.findMany({
       where: { ...(product ? { product } : {}), ...(status ? { status: status as any } : {}) },
       orderBy: { createdAt: 'desc' },
     });
+    return this.withUserNames(policies);
+  }
+
+  /** createdBy/approvedBy/rejectedBy hold User ids; attach display names for the console.
+   * An id with no matching user (e.g. rows written before accounts existed) maps to null. */
+  private async withUserNames<T extends { createdBy: string; approvedBy: string | null; rejectedBy: string | null }>(policies: T[]) {
+    const ids = [...new Set(policies.flatMap((p) => [p.createdBy, p.approvedBy, p.rejectedBy]).filter((id): id is string => !!id))];
+    const users = ids.length ? await this.prisma.user.findMany({ where: { id: { in: ids } }, select: { id: true, displayName: true } }) : [];
+    const name = new Map(users.map((u) => [u.id, u.displayName]));
+    const lookup = (id: string | null) => (id ? name.get(id) ?? null : null);
+    return policies.map((p) => ({
+      ...p,
+      createdByName: lookup(p.createdBy),
+      approvedByName: lookup(p.approvedBy),
+      rejectedByName: lookup(p.rejectedBy),
+    }));
   }
 
   /**

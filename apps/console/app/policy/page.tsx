@@ -2,6 +2,8 @@
 
 import { useEffect, useState } from 'react';
 import { api, ApiError, Policy, PolicyRule, SimulationResult } from '@/lib/api';
+import { can, requires } from '@/lib/roles';
+import { useAuth } from '@/components/AuthProvider';
 
 const DEFAULT_RULES: PolicyRule[] = [
   { id: 'AGE_MIN', priority: 10, expr: 'applicant.age >= 21', onFail: 'DECLINE', reason: 'R101' },
@@ -17,13 +19,16 @@ const DEFAULT_RULES: PolicyRule[] = [
 ];
 
 export default function PolicyPage() {
+  const { user } = useAuth();
+  const canDraft = can(user, 'draftPolicy');
+  const canSimulate = can(user, 'simulatePolicy');
+  const canReview = can(user, 'reviewPolicy');
   const [policies, setPolicies] = useState<Policy[]>([]);
   const [product, setProduct] = useState('PL');
   const [version, setVersion] = useState('');
-  const [createdBy, setCreatedBy] = useState('');
-  const [approvedBy, setApprovedBy] = useState('');
   const [rulesText, setRulesText] = useState(JSON.stringify(DEFAULT_RULES, null, 2));
   const [simResult, setSimResult] = useState<SimulationResult | null>(null);
+  const [rejecting, setRejecting] = useState<{ version: string; reason: string } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
 
@@ -59,14 +64,14 @@ export default function PolicyPage() {
 
   async function saveDraft() {
     const rules = parseRules();
-    if (!rules || !version || !createdBy) {
-      setError('version, createdBy, and valid rules JSON are required');
+    if (!rules || !version) {
+      setError('a version and valid rules JSON are required');
       return;
     }
     setError(null);
     setBusy('save');
     try {
-      await api.createPolicy({ version, product, createdBy, rules });
+      await api.createPolicy({ version, product, rules });
       loadPolicies();
     } catch (e) {
       setError(e instanceof ApiError ? e.message : String(e));
@@ -76,14 +81,25 @@ export default function PolicyPage() {
   }
 
   async function activate(v: string) {
-    if (!approvedBy) {
-      setError('enter an "activated by" user (must differ from the creator) before activating');
-      return;
-    }
     setError(null);
     setBusy('activate');
     try {
-      await api.activatePolicy(v, approvedBy);
+      await api.activatePolicy(v);
+      loadPolicies();
+    } catch (e) {
+      setError(e instanceof ApiError ? e.message : String(e));
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function reject() {
+    if (!rejecting) return;
+    setError(null);
+    setBusy('reject');
+    try {
+      await api.rejectPolicy(rejecting.version, rejecting.reason.trim());
+      setRejecting(null);
       loadPolicies();
     } catch (e) {
       setError(e instanceof ApiError ? e.message : String(e));
@@ -94,10 +110,29 @@ export default function PolicyPage() {
 
   function loadIntoEditor(p: Policy) {
     setProduct(p.product);
-    setVersion(p.version);
-    setCreatedBy(p.createdBy);
+    // saved versions are immutable, so a Policy Admin loading one starts a new draft from its rules
+    setVersion(canDraft ? '' : p.version);
     setRulesText(JSON.stringify(p.rules, null, 2));
     setSimResult(null);
+  }
+
+  function reviewActions(p: Policy) {
+    if (!canReview) return <span className="text-xs text-slate-400">{requires('reviewPolicy')}</span>;
+    if (p.createdBy === user?.id) return <span className="text-xs text-slate-400">You drafted this</span>;
+    return (
+      <>
+        <button className="text-xs font-medium text-slate-900 hover:underline" disabled={busy !== null} onClick={() => activate(p.version)}>
+          Activate
+        </button>
+        <button
+          className="text-xs font-medium text-red-700 hover:underline"
+          disabled={busy !== null}
+          onClick={() => setRejecting({ version: p.version, reason: '' })}
+        >
+          Reject
+        </button>
+      </>
+    );
   }
 
   return (
@@ -105,64 +140,71 @@ export default function PolicyPage() {
       <div>
         <h1 className="text-lg font-semibold">Policy editor</h1>
         <p className="text-sm text-slate-500">
-          Edit draft policy JSON, simulate its impact against recent applications, then submit for a different user to activate.
+          A Policy Admin drafts policy JSON and simulates its impact against recent applications; a different Credit Manager
+          reviews the draft and activates or rejects it.
         </p>
       </div>
 
       {error && <div className="rounded-md bg-red-50 p-3 text-sm text-red-700">{error}</div>}
 
       <div className="grid gap-4 lg:grid-cols-2">
-        <div className="card space-y-3">
-          <h2 className="text-sm font-semibold">Draft</h2>
-          <div className="grid grid-cols-3 gap-3">
-            <div>
-              <label className="label">Product</label>
-              <select className="input" value={product} onChange={(e) => setProduct(e.target.value)}>
-                <option value="PL">PL</option>
-                <option value="BL">BL</option>
-                <option value="AUTO">AUTO</option>
-              </select>
+        {canSimulate ? (
+          <div className="card space-y-3">
+            <h2 className="text-sm font-semibold">{canDraft ? 'Draft' : 'Simulate a draft'}</h2>
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="label">Product</label>
+                <select className="input" value={product} onChange={(e) => setProduct(e.target.value)}>
+                  <option value="PL">PL</option>
+                  <option value="BL">BL</option>
+                  <option value="AUTO">AUTO</option>
+                </select>
+              </div>
+              <div>
+                <label className="label">Version</label>
+                <input
+                  className="input"
+                  value={version}
+                  onChange={(e) => setVersion(e.target.value)}
+                  placeholder="2026.03.2"
+                  disabled={!canDraft}
+                />
+              </div>
             </div>
             <div>
-              <label className="label">Version</label>
-              <input className="input" value={version} onChange={(e) => setVersion(e.target.value)} placeholder="2026.03.2" />
+              <label className="label">Rules (JSON)</label>
+              <textarea
+                className="input font-mono text-xs"
+                rows={16}
+                value={rulesText}
+                onChange={(e) => setRulesText(e.target.value)}
+                spellCheck={false}
+              />
             </div>
-            <div>
-              <label className="label">Created by</label>
-              <input className="input" value={createdBy} onChange={(e) => setCreatedBy(e.target.value)} placeholder="alice" />
+            <div className="flex items-center gap-2">
+              <button className="btn-secondary" disabled={busy !== null} onClick={runSimulation}>
+                {busy === 'simulate' ? 'Simulating…' : 'Simulate'}
+              </button>
+              <button
+                className="btn-primary"
+                disabled={busy !== null || !canDraft}
+                title={canDraft ? undefined : requires('draftPolicy')}
+                onClick={saveDraft}
+              >
+                {busy === 'save' ? 'Saving…' : 'Save as draft'}
+              </button>
+              {!canDraft && <span className="text-xs text-slate-500">Saving a draft: {requires('draftPolicy')}</span>}
             </div>
           </div>
-          <div>
-            <label className="label">Rules (JSON)</label>
-            <textarea
-              className="input font-mono text-xs"
-              rows={16}
-              value={rulesText}
-              onChange={(e) => setRulesText(e.target.value)}
-              spellCheck={false}
-            />
-          </div>
-          <div className="flex gap-2">
-            <button className="btn-secondary" disabled={busy !== null} onClick={runSimulation}>
-              {busy === 'simulate' ? 'Simulating…' : 'Simulate'}
-            </button>
-            <button className="btn-primary" disabled={busy !== null} onClick={saveDraft}>
-              {busy === 'save' ? 'Saving…' : 'Save as draft'}
-            </button>
-          </div>
-        </div>
+        ) : (
+          <div className="card text-sm text-slate-500">Drafting and simulating policy: {requires('simulatePolicy')}.</div>
+        )}
 
         <div className="space-y-4">
           {simResult && <SimulationPanel result={simResult} />}
 
           <div className="card">
             <h2 className="mb-2 text-sm font-semibold">Existing policies</h2>
-            <div className="mb-3 flex items-end gap-2">
-              <div className="flex-1">
-                <label className="label">Activated by (checker)</label>
-                <input className="input" value={approvedBy} onChange={(e) => setApprovedBy(e.target.value)} placeholder="bob" />
-              </div>
-            </div>
             <div className="overflow-x-auto">
               <table>
                 <thead>
@@ -170,7 +212,8 @@ export default function PolicyPage() {
                     <th>Version</th>
                     <th>Product</th>
                     <th>Status</th>
-                    <th>Created by</th>
+                    <th>Drafted by</th>
+                    <th>Reviewed by</th>
                     <th></th>
                   </tr>
                 </thead>
@@ -185,29 +228,52 @@ export default function PolicyPage() {
                             p.status === 'ACTIVE'
                               ? 'bg-green-100 text-green-800'
                               : p.status === 'DRAFT'
-                                ? 'bg-slate-100 text-slate-700'
-                                : 'bg-slate-100 text-slate-400'
+                                ? 'bg-amber-100 text-amber-800'
+                                : p.status === 'REJECTED'
+                                  ? 'bg-red-50 text-red-700'
+                                  : 'bg-slate-100 text-slate-400'
                           }`}
+                          title={p.rejectionReason ?? undefined}
                         >
                           {p.status}
                         </span>
                       </td>
-                      <td>{p.createdBy}</td>
-                      <td className="space-x-2 text-right">
-                        <button className="text-xs text-slate-500 hover:underline" onClick={() => loadIntoEditor(p)}>
-                          Edit
-                        </button>
-                        {p.status === 'DRAFT' && (
-                          <button className="text-xs font-medium text-slate-900 hover:underline" onClick={() => activate(p.version)}>
-                            Activate
+                      <td>{p.createdByName ?? p.createdBy}</td>
+                      <td>{p.approvedByName ?? p.rejectedByName ?? '—'}</td>
+                      <td className="space-x-2 whitespace-nowrap text-right">
+                        {canSimulate && (
+                          <button className="text-xs text-slate-500 hover:underline" onClick={() => loadIntoEditor(p)}>
+                            {canDraft ? 'Copy to editor' : 'Load'}
                           </button>
                         )}
+                        {p.status === 'DRAFT' && reviewActions(p)}
                       </td>
                     </tr>
                   ))}
+                  {rejecting && (
+                    <tr>
+                      <td colSpan={6} className="bg-red-50/50">
+                        <label className="label">Reason for rejecting {rejecting.version} (min 10 characters)</label>
+                        <div className="flex gap-2">
+                          <input
+                            className="input"
+                            value={rejecting.reason}
+                            onChange={(e) => setRejecting({ ...rejecting, reason: e.target.value })}
+                            autoFocus
+                          />
+                          <button className="btn-primary" disabled={busy !== null || rejecting.reason.trim().length < 10} onClick={reject}>
+                            Reject
+                          </button>
+                          <button className="btn-secondary" onClick={() => setRejecting(null)}>
+                            Cancel
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  )}
                   {policies.length === 0 && (
                     <tr>
-                      <td colSpan={5} className="py-4 text-center text-slate-400">
+                      <td colSpan={6} className="py-4 text-center text-slate-400">
                         No policies yet.
                       </td>
                     </tr>
