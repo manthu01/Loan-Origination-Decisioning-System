@@ -1,7 +1,5 @@
-import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
+import { Injectable } from '@nestjs/common';
 import { PrismaService } from '../common/prisma.service';
-import { HashChainService } from '../common/hash-chain.service';
-import { OverrideDecisionDto } from './dto/override-decision.dto';
 
 export interface QueueFilters {
   status?: string;
@@ -41,10 +39,7 @@ function pearsonCorrelation(xs: number[], ys: number[]): number | null {
 
 @Injectable()
 export class DecisionsService {
-  constructor(
-    private readonly prisma: PrismaService,
-    private readonly hashChain: HashChainService,
-  ) {}
+  constructor(private readonly prisma: PrismaService) {}
 
   async queue(filters: QueueFilters) {
     const where: any = {};
@@ -159,42 +154,6 @@ export class DecisionsService {
         points: paired.slice(0, 500).map((d) => ({ score: d.score, challengerScore: d.challengerScore })),
       },
     };
-  }
-
-  async override(decisionId: string, dto: OverrideDecisionDto) {
-    if (dto.proposedBy === dto.approvedBy) {
-      throw new BadRequestException('maker-checker violation: the same user cannot both propose and approve an override');
-    }
-
-    const decision = await this.prisma.decision.findUnique({ where: { id: decisionId } });
-    if (!decision) throw new NotFoundException(`decision ${decisionId} not found`);
-    if (decision.outcome !== 'REFER') {
-      throw new BadRequestException(`only a REFER decision can be manually overridden (this one is ${decision.outcome})`);
-    }
-
-    return this.prisma.$transaction(async (tx) => {
-      const updated = await tx.decision.update({
-        where: { id: decisionId },
-        data: {
-          outcome: dto.newOutcome,
-          overrideProposedById: dto.proposedBy,
-          overriddenById: dto.approvedBy,
-          overrideJustification: dto.justification,
-        },
-      });
-
-      await this.hashChain.appendEvent(tx, {
-        applicationId: decision.applicationId,
-        stage: 'OVERRIDE',
-        input: { decisionId, previousOutcome: decision.outcome, proposedBy: dto.proposedBy, approvedBy: dto.approvedBy },
-        output: { newOutcome: dto.newOutcome, justification: dto.justification },
-        durationMs: 0,
-      });
-
-      await tx.application.update({ where: { id: decision.applicationId }, data: { status: 'DECIDED' } });
-
-      return updated;
-    });
   }
 }
 

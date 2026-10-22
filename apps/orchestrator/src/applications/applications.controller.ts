@@ -1,4 +1,6 @@
 import { Body, ConflictException, Controller, Get, Headers, NotFoundException, Param, Post, Query } from '@nestjs/common';
+import { UserRole } from '@prisma/client';
+import { Public, Roles } from '../auth/decorators';
 import { IdempotencyService } from '../common/idempotency.service';
 import { DecisionsService } from '../decisions/decisions.service';
 import { ApplicationsService } from './applications.service';
@@ -15,6 +17,7 @@ export class ApplicationsController {
   /** The credit-ops queue: applications by status, filterable by outcome, reason code,
    * and score band. */
   @Get()
+  @Roles(UserRole.ANALYST, UserRole.CREDIT_MANAGER, UserRole.POLICY_ADMIN)
   queue(
     @Query('status') status?: string,
     @Query('outcome') outcome?: string,
@@ -37,6 +40,9 @@ export class ApplicationsController {
     });
   }
 
+  /** Intake is the external channel (a partner, a mobile app), so it carries no staff
+   * login -- idempotency keys still apply. */
+  @Public()
   @Post()
   async create(@Headers('idempotency-key') idempotencyKey: string | undefined, @Body() dto: CreateApplicationDto) {
     if (!idempotencyKey) {
@@ -61,6 +67,7 @@ export class ApplicationsController {
   }
 
   @Get(':id')
+  @Roles(UserRole.ANALYST, UserRole.CREDIT_MANAGER, UserRole.POLICY_ADMIN)
   async get(@Param('id') id: string) {
     const application = await this.applicationsService.findById(id);
     if (!application) throw new NotFoundException(`application ${id} not found`);

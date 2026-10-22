@@ -29,6 +29,7 @@ enum PolicyStatus {
   DRAFT
   ACTIVE
   RETIRED
+  REJECTED
 }
 
 enum PipelineStage {
@@ -40,28 +41,41 @@ enum PipelineStage {
   LIMIT
   PRICE
   PERSIST
-  OVERRIDE
+  OVERRIDE // an approved override, applied to the decision (the checker's step)
+  OVERRIDE_PROPOSED // the maker's step
+  OVERRIDE_REJECTED
+  POLICY_DRAFTED
+  POLICY_ACTIVATED
+  POLICY_REJECTED
 }
 
+// One role per user, deliberately: the maker and checker of any action are always two
+// different accounts, and the service layer also rejects a checker whose id matches the
+// maker's.
 enum UserRole {
-  ANALYST
-  CREDIT_OPS
-  POLICY_MAKER
-  POLICY_CHECKER
-  ADMIN
+  ANALYST // views the queue, proposes overrides on REFER cases
+  CREDIT_MANAGER // approves/rejects override proposals and policy drafts
+  POLICY_ADMIN // drafts policies, runs the what-if simulator
+  VIEWER // read-only dashboard
+}
+
+enum OverrideProposalStatus {
+  PENDING
+  APPROVED
+  REJECTED
 }
 
 model Applicant {
-  id           String        @id @default(uuid())
-  panHash      String // hash of (PAN + DOB + mobile), used for dedupe
-  fullName     String
-  dob          DateTime
-  mobile       String
-  email        String?
+  id             String        @id @default(uuid())
+  panHash        String // hash of (PAN + DOB + mobile), used for dedupe
+  fullName       String
+  dob            DateTime
+  mobile         String
+  email          String?
   employmentType String
-  monthlyIncome Decimal
-  createdAt    DateTime      @default(now())
-  applications Application[]
+  monthlyIncome  Decimal
+  createdAt      DateTime      @default(now())
+  applications   Application[]
 
   @@index([panHash])
 }
@@ -90,27 +104,29 @@ model Application {
 }
 
 model Decision {
-  id                   String          @id @default(uuid())
-  applicationId        String
-  application          Application     @relation(fields: [applicationId], references: [id])
-  outcome              DecisionOutcome
-  score                Int
-  probabilityOfDefault Decimal
-  riskGrade            String // A1..E3
-  approvedAmount       Decimal?
-  interestRate         Decimal?
-  reasonCodes          String[]
-  policyVersionId      String
-  policyVersion        PolicyVersion   @relation(fields: [policyVersionId], references: [id])
-  modelVersionId       String
-  modelVersion         ModelVersion    @relation(fields: [modelVersionId], references: [id])
-  challengerScore      Int? // shadow-mode XGBoost
-  challengerModelId    String?
-  latencyMs            Int
-  overrideProposedById  String? // maker: proposed the override
-  overriddenById        String? // checker: approved it; must differ from overrideProposedById
+  id                    String          @id @default(uuid())
+  applicationId         String
+  application           Application     @relation(fields: [applicationId], references: [id])
+  outcome               DecisionOutcome
+  score                 Int
+  probabilityOfDefault  Decimal
+  riskGrade             String // A1..E3
+  approvedAmount        Decimal?
+  interestRate          Decimal?
+  reasonCodes           String[]
+  policyVersionId       String
+  policyVersion         PolicyVersion   @relation(fields: [policyVersionId], references: [id])
+  modelVersionId        String
+  modelVersion          ModelVersion    @relation(fields: [modelVersionId], references: [id])
+  challengerScore       Int? // shadow-mode XGBoost
+  challengerModelId     String?
+  latencyMs             Int
+  overrideProposedById  String? // maker: User.id of the analyst who proposed the override
+  overriddenById        String? // checker: User.id of the manager who approved it; never equal to overrideProposedById
   overrideJustification String?
-  createdAt            DateTime        @default(now())
+  createdAt             DateTime        @default(now())
+
+  overrideProposals OverrideProposal[]
 
   @@index([applicationId])
   @@index([policyVersionId])
@@ -119,10 +135,12 @@ model Decision {
 
 // Append-only pipeline trace. One row per stage per application attempt.
 // Forms the hash chain: hash = sha256(prevHash + canonical(payload)).
+// applicationId is null for events that aren't about one application (POLICY_* stages):
+// policy governance lands on the same single chain as every decision.
 model DecisionEvent {
   id            BigInt        @id @default(autoincrement())
-  applicationId String
-  application   Application   @relation(fields: [applicationId], references: [id])
+  applicationId String?
+  application   Application?  @relation(fields: [applicationId], references: [id], onDelete: Restrict)
   stage         PipelineStage
   // Stored as pre-canonicalized JSON TEXT, not `Json`/jsonb, and deliberately so: Postgres
   // re-serializes jsonb numbers through its own `numeric` formatting, which can round a
@@ -142,16 +160,18 @@ model DecisionEvent {
 }
 
 model PolicyVersion {
-  id          String       @id @default(uuid())
-  version     String       @unique // "2026.03.1"
-  product     String
-  rules       Json
-  status      PolicyStatus @default(DRAFT)
-  createdBy   String
-  approvedBy  String? // maker-checker: must differ from createdBy
-  activatedAt DateTime?
-  retiredAt   DateTime?
-  createdAt   DateTime     @default(now())
+  id              String       @id @default(uuid())
+  version         String       @unique // "2026.03.1"
+  product         String
+  rules           Json
+  status          PolicyStatus @default(DRAFT)
+  createdBy       String // User.id of the POLICY_ADMIN who drafted it
+  approvedBy      String? // User.id of the CREDIT_MANAGER who activated it; must differ from createdBy
+  rejectedBy      String? // User.id of the CREDIT_MANAGER who rejected the draft
+  rejectionReason String?
+  activatedAt     DateTime?
+  retiredAt       DateTime?
+  createdAt       DateTime     @default(now())
 
   decisions Decision[]
 
@@ -179,8 +199,49 @@ model ReasonCode {
 
 model User {
   id           String   @id @default(uuid())
-  email        String   @unique
-  name         String
+  username     String   @unique
+  displayName  String
+  passwordHash String
   role         UserRole
   createdAt    DateTime @default(now())
+
+  refreshTokens     RefreshToken[]
+  proposedOverrides OverrideProposal[] @relation("proposer")
+  reviewedOverrides OverrideProposal[] @relation("reviewer")
+}
+
+// Only the sha256 of each refresh token is stored; the raw token lives in the
+// httpOnly cookie. Rotation revokes the presented token and issues a new one.
+model RefreshToken {
+  id        String    @id @default(uuid())
+  userId    String
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  tokenHash String    @unique
+  expiresAt DateTime
+  revokedAt DateTime?
+  createdAt DateTime  @default(now())
+
+  @@index([userId])
+}
+
+// Maker-checker for manual overrides: an ANALYST proposes, a different CREDIT_MANAGER
+// approves or rejects. At most one PENDING proposal per decision, enforced by a partial
+// unique index in the migration that adds this table.
+model OverrideProposal {
+  id              String                 @id @default(uuid())
+  decisionId      String
+  decision        Decision               @relation(fields: [decisionId], references: [id])
+  proposedOutcome DecisionOutcome
+  justification   String
+  status          OverrideProposalStatus @default(PENDING)
+  proposedById    String
+  proposedBy      User                   @relation("proposer", fields: [proposedById], references: [id])
+  reviewedById    String?
+  reviewedBy      User?                  @relation("reviewer", fields: [reviewedById], references: [id], onDelete: Restrict)
+  reviewNote      String?
+  createdAt       DateTime               @default(now())
+  reviewedAt      DateTime?
+
+  @@index([decisionId])
+  @@index([status])
 }

@@ -54,6 +54,8 @@ services:
       SCORING_SERVICE_URL: http://scoring-service:8000
       PORT: 3001
       CONSOLE_ORIGIN: http://localhost:3000
+      JWT_ACCESS_SECRET: ${JWT_ACCESS_SECRET:-dev-only-change-me}
+      SEED_USER_PASSWORD: ${SEED_USER_PASSWORD:-creditflow-dev}
     ports:
       - "3001:3001"
 

@@ -95,6 +95,23 @@ describe('HashChainService', () => {
     expect(result.valid).toBe(true);
   });
 
+  it('verifyChain covers governance events with no applicationId (POLICY_* stages)', async () => {
+    const service = new HashChainService({} as any);
+    const genesis = '0'.repeat(64);
+    const inputText = canonicalize({ version: 'v2', approvedById: 'U-m1' });
+    const outputText = canonicalize({ retiredVersions: ['v1'] });
+    const h1 = sha256(genesis + canonicalize({ applicationId: null, stage: 'POLICY_ACTIVATED', input: inputText, output: outputText, durationMs: 0 }));
+    const row = { id: 1n, applicationId: null, stage: 'POLICY_ACTIVATED', input: inputText, output: outputText, durationMs: 0, prevHash: genesis, hash: h1 };
+
+    (service as any).prisma = { decisionEvent: { findMany: jest.fn().mockResolvedValue([row]) } };
+    expect((await service.verifyChain()).valid).toBe(true);
+
+    // re-attributing the approval to someone else breaks the chain
+    const forged = { ...row, input: canonicalize({ version: 'v2', approvedById: 'U-other' }) };
+    (service as any).prisma = { decisionEvent: { findMany: jest.fn().mockResolvedValue([forged]) } };
+    expect((await service.verifyChain()).valid).toBe(false);
+  });
+
   it('verifyChain detects a tampered row', async () => {
     const service = new HashChainService({} as any);
     const genesis = '0'.repeat(64);

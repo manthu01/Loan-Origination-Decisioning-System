@@ -28,15 +28,45 @@ endpoints land in a later phase -- see `docs/build-plan.md`.
   hash chain (`hash = sha256(prevHash + canonical(payload))`) and can walk the whole
   chain to find the first tampered row.
 
+## Auth and roles
+
+Staff log in with username + password (`POST /auth/login`) and get a 15-minute Bearer
+access token plus a 7-day httpOnly refresh cookie (`POST /auth/refresh` rotates it;
+replaying an already-rotated token revokes every session for that user). A global guard
+requires a valid token on every route except `@Public()` ones (intake, health, login/
+refresh/logout), and a roles guard requires an explicit `@Roles(...)` on every other
+route; a route with neither is forbidden, not open.
+
+| Role | Can |
+|---|---|
+| `ANALYST` | queue, case detail, replay; **propose** overrides on REFER decisions |
+| `CREDIT_MANAGER` | queue, case detail, replay, simulator; **approve/reject** override proposals and policy drafts |
+| `POLICY_ADMIN` | queue, case detail, replay; **draft** policies; run the simulator |
+| `VIEWER` | dashboard stats, policy list, chain verification |
+
+Maker-checker identities always come from the JWT. Request bodies can't name a
+proposer or approver: the ValidationPipe runs with `forbidNonWhitelisted`, so a body
+carrying `proposedBy`/`approvedBy`/`createdBy` is a 400. The service layer also rejects a
+checker whose user id equals the maker's, independent of roles.
+
+Seed the staff accounts (`analyst1`, `analyst2`, `manager1`, `policy1`, `viewer1`) after
+building: `SEED_USER_PASSWORD=... node dist/scripts/seed-users.js`. `JWT_ACCESS_SECRET`
+and `SEED_USER_PASSWORD` are required when `NODE_ENV=production`.
+
 ## Endpoints
 
-- `POST /policy` — create a DRAFT policy version.
+- `POST /auth/login` `{ username, password }`, `POST /auth/refresh`, `POST /auth/logout`,
+  `GET /auth/me`. `GET /health` (public).
+- `POST /policy` (POLICY_ADMIN) — `{ version, product, rules }`, creates a DRAFT authored
+  by the caller.
 - `GET /policy`, `GET /policy/:version`, `GET /policy/active?product=PL`
-- `POST /policy/:version/activate` — `{ approvedBy }`, rejected if `approvedBy` matches
-  the draft's `createdBy`.
-- `POST /policy/simulate` — `{ product, rules, sampleSize? }`, replays the most recent
-  `sampleSize` (default 10,000) decided applications for that product against the draft.
-- `POST /applications` — `{ applicant: {...}, application: {...} }`, optional
+- `POST /policy/:version/activate` (CREDIT_MANAGER) — no body; rejected if the caller
+  authored the draft. Retires the product's previous ACTIVE version.
+- `POST /policy/:version/reject` (CREDIT_MANAGER) — `{ reason }`.
+- `POST /policy/simulate` (POLICY_ADMIN, CREDIT_MANAGER) — `{ product, rules, sampleSize? }`,
+  replays the most recent `sampleSize` (default 10,000) decided applications for that
+  product against the draft.
+- `POST /applications` (public) — `{ applicant: {...}, application: {...} }`, optional
   `Idempotency-Key` header. Runs the full pipeline and returns the decision.
 - `GET /applications/:id` — application + decision + full ordered `DecisionEvent` trace.
 - `GET /audit/verify` — walks the entire hash chain and reports the first tampered row,
@@ -44,15 +74,24 @@ endpoints land in a later phase -- see `docs/build-plan.md`.
 - `POST /decisions/:id/replay` — re-runs SCORE/RULES/LIMIT/PRICE against the exact policy
   and model version recorded on the decision (reusing the BUREAU data actually captured
   at the time, not a fresh bureau call — see `audit/replay.service.ts`) and diffs the
-  result against what was stored.
+  result against what was stored. For an overridden decision it compares against the
+  pipeline's own outcome (from the `OVERRIDE` event) and reports the override separately.
 - `GET /applications?status=&outcome=&reasonCode=&product=&scoreMin=&scoreMax=` — the
   credit-ops queue.
 - `GET /decisions/stats?product=&days=` — approval rate over time, score distribution,
   reason-code frequency, decision latency p50/p95/p99, champion-vs-challenger score
   correlation. Powers the console dashboard.
-- `POST /decisions/:id/override` — `{ newOutcome, justification (>=10 chars), proposedBy,
-  approvedBy }`. Only a REFER can be overridden; rejected if `proposedBy === approvedBy`
-  (maker-checker); logs an `OVERRIDE` event into the same hash chain as every other stage.
+- `POST /decisions/:id/override-proposals` (ANALYST) — `{ proposedOutcome, justification
+  (>=10 chars) }`. Only a REFER can be overridden; at most one PENDING proposal per decision.
+- `GET /override-proposals?status=&decisionId=` (ANALYST, CREDIT_MANAGER)
+- `POST /override-proposals/:id/approve` (CREDIT_MANAGER) — `{ note? }`; applies the
+  override to the decision. `POST /override-proposals/:id/reject` — `{ note }`.
+  Either is rejected if the caller proposed it.
+
+Every governance step lands on the same hash chain as the pipeline stages:
+`OVERRIDE_PROPOSED`, `OVERRIDE` (approved and applied), `OVERRIDE_REJECTED`,
+`POLICY_DRAFTED`, `POLICY_ACTIVATED`, `POLICY_REJECTED`, each carrying the acting user's
+id. Policy events have a null `applicationId`.
 
 ## A hash-chain gotcha worth knowing
 

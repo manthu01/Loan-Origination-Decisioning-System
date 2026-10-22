@@ -1,6 +1,8 @@
 import { ValidationPipe } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
+import cookieParser from 'cookie-parser';
 import { AppModule } from './app.module';
+import { validationPipeOptions } from './common/validation';
 
 // DecisionEvent.id is a Prisma BigInt (chosen for an append-only ledger that must never
 // wrap around); JSON.stringify doesn't know how to serialize BigInt natively.
@@ -10,9 +12,10 @@ import { AppModule } from './app.module';
 
 async function bootstrap() {
   const app = await NestFactory.create(AppModule);
-  // the console is a separate origin (Vercel in prod, a different dev port locally)
-  app.enableCors({ origin: process.env.CONSOLE_ORIGIN ?? true });
-  app.useGlobalPipes(new ValidationPipe({ whitelist: true, transform: true }));
+  app.use(cookieParser());
+  // locally the console is a different port; credentials so the refresh cookie flows
+  app.enableCors({ origin: process.env.CONSOLE_ORIGIN ?? true, credentials: true });
+  app.useGlobalPipes(new ValidationPipe(validationPipeOptions));
   const port = process.env.PORT ?? 3001;
   await app.listen(port);
   // eslint-disable-next-line no-console

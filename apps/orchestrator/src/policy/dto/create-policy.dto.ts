@@ -1,4 +1,4 @@
-import { IsArray, IsIn, IsNotEmpty, IsString } from 'class-validator';
+import { IsArray, IsIn, IsInt, IsNotEmpty, IsOptional, IsString, Max, MaxLength, Min, MinLength } from 'class-validator';
 import { RuleDefinition } from '../../common/rules-engine.types';
 
 export class CreatePolicyDto {
@@ -12,16 +12,20 @@ export class CreatePolicyDto {
 
   @IsArray()
   rules!: RuleDefinition[];
-
-  @IsString()
-  @IsNotEmpty()
-  createdBy!: string;
 }
 
-export class ActivatePolicyDto {
+// createdBy/approvedBy are not accepted: the author and approver are the authenticated
+// caller (see policy.service.ts).
+
+/** Deliberately empty: with forbidNonWhitelisted, any body field (e.g. a forged
+ * `approvedBy`) is a 400 rather than silently ignored. */
+export class ActivatePolicyDto {}
+
+export class RejectPolicyDto {
   @IsString()
-  @IsNotEmpty()
-  approvedBy!: string;
+  @MinLength(10, { message: 'reason must be at least 10 characters' })
+  @MaxLength(2000)
+  reason!: string;
 }
 
 export class SimulatePolicyDto {
@@ -32,5 +36,9 @@ export class SimulatePolicyDto {
   @IsArray()
   rules!: RuleDefinition[];
 
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  @Max(50_000)
   sampleSize?: number;
 }

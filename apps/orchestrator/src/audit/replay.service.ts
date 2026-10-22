@@ -21,6 +21,9 @@ export interface ReplayResult {
   modelVersion: string;
   matches: boolean;
   differences: ReplayDifference[];
+  /** Present when a maker-checker override changed the stored outcome after the
+   * pipeline ran; replay is then compared against the pipeline's own outcome. */
+  override: { pipelineOutcome: string; overriddenOutcome: string; proposedById: string | null; approvedById: string | null } | null;
 }
 
 /**
@@ -97,13 +100,19 @@ export class ReplayService {
 
     const replayedReasonCodes = mergeReasonCodes(ruleResult.outcome, ruleResult.reasonCodes, score.reasonCodes);
 
+    // An approved override rewrites Decision.outcome, so the pipeline's own outcome is
+    // taken from the hash-chained OVERRIDE event instead -- otherwise every overridden
+    // decision would show a spurious divergence.
+    const override = decision.overriddenById ? await this.findOverride(decision.applicationId, decision.id) : null;
+    const pipelineOutcome = override?.previousOutcome ?? decision.outcome;
+
     const differences: ReplayDifference[] = [];
     const check = (field: string, original: unknown, replayed: unknown) => {
       if (JSON.stringify(original) !== JSON.stringify(replayed)) {
         differences.push({ field, original, replayed });
       }
     };
-    check('outcome', decision.outcome, ruleResult.outcome);
+    check('outcome', pipelineOutcome, ruleResult.outcome);
     check('score', decision.score, score.score);
     check('riskGrade', decision.riskGrade, score.riskGrade);
     check('reasonCodes', [...decision.reasonCodes].sort(), replayedReasonCodes.sort());
@@ -117,6 +126,21 @@ export class ReplayService {
       modelVersion: decision.modelVersion.name,
       matches: differences.length === 0,
       differences,
+      override: override
+        ? { pipelineOutcome, overriddenOutcome: decision.outcome, proposedById: decision.overrideProposedById, approvedById: decision.overriddenById }
+        : null,
     };
+  }
+
+  private async findOverride(applicationId: string, decisionId: string): Promise<{ previousOutcome: string } | null> {
+    const events = await this.prisma.decisionEvent.findMany({
+      where: { applicationId, stage: 'OVERRIDE' },
+      orderBy: { id: 'desc' },
+    });
+    for (const event of events) {
+      const input = JSON.parse(event.input) as { decisionId?: string; previousOutcome?: string };
+      if (input.decisionId === decisionId && input.previousOutcome) return { previousOutcome: input.previousOutcome };
+    }
+    return null;
   }
 }

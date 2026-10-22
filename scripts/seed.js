@@ -11,13 +11,21 @@
  * the resulting hash chain, decisions, and events legitimate for the console/simulator
  * to replay against.
  *
+ * Policy setup is maker-checker like everything else: it logs in as the seeded
+ * POLICY_ADMIN to draft and as the CREDIT_MANAGER to activate, so run the user seed
+ * (apps/orchestrator: node dist/scripts/seed-users.js) first.
+ *
  * Usage:
- *   ORCHESTRATOR_URL=http://localhost:3001 node scripts/seed.js [count]
+ *   ORCHESTRATOR_URL=http://localhost:3001 SEED_USER_PASSWORD=... node scripts/seed.js [count]
  */
 
 const ORCHESTRATOR_URL = process.env.ORCHESTRATOR_URL ?? 'http://localhost:3001';
 const COUNT = Number(process.argv[2] ?? 500);
 const CONCURRENCY = Number(process.env.SEED_CONCURRENCY ?? 20);
+// same fallback as apps/orchestrator/src/scripts/seed-users.ts
+const SEED_USER_PASSWORD = process.env.SEED_USER_PASSWORD ?? 'creditflow-dev';
+const POLICY_ADMIN_USERNAME = process.env.SEED_POLICY_ADMIN ?? 'policy1';
+const CREDIT_MANAGER_USERNAME = process.env.SEED_CREDIT_MANAGER ?? 'manager1';
 
 const POLICY_VERSION = `seed-${Date.now()}`;
 const DEFAULT_RULES = [
@@ -58,7 +66,7 @@ function randomApplication() {
   const monthlyIncome = randInt(25, 200) * 1000;
   const obligations = Math.round(monthlyIncome * (Math.random() * 0.35));
   // PL only -- ensureActivePolicy() sets up a policy for PL; BL/AUTO would 404. Multi-
-  // product policies are a real gap (see docs/build-plan.md), not something this seed
+  // product policies are a real gap (see docs/design-doc.md), not something this seed
   // script papers over.
   const product = 'PL';
   const tenureMonths = pick([12, 24, 36, 48, 60]);
@@ -81,23 +89,37 @@ function randomApplication() {
   };
 }
 
+async function login(username) {
+  const res = await fetch(`${ORCHESTRATOR_URL}/auth/login`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ username, password: SEED_USER_PASSWORD }),
+  });
+  if (!res.ok) {
+    throw new Error(`login as ${username} failed (${res.status}) -- has the user seed run, with the same SEED_USER_PASSWORD?`);
+  }
+  const { accessToken } = await res.json();
+  return { 'Content-Type': 'application/json', Authorization: `Bearer ${accessToken}` };
+}
+
 async function ensureActivePolicy() {
-  const res = await fetch(`${ORCHESTRATOR_URL}/policy/active?product=PL`);
+  const policyAdmin = await login(POLICY_ADMIN_USERNAME);
+  const res = await fetch(`${ORCHESTRATOR_URL}/policy/active?product=PL`, { headers: policyAdmin });
   if (res.ok) {
     console.log('an ACTIVE PL policy already exists, reusing it');
     return;
   }
-  console.log('no ACTIVE PL policy found, creating and activating one for the seed run');
-  await fetch(`${ORCHESTRATOR_URL}/policy`, {
+  console.log(`no ACTIVE PL policy found, drafting one as ${POLICY_ADMIN_USERNAME} and activating as ${CREDIT_MANAGER_USERNAME}`);
+  const draft = await fetch(`${ORCHESTRATOR_URL}/policy`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ version: POLICY_VERSION, product: 'PL', createdBy: 'seed-script', rules: DEFAULT_RULES }),
+    headers: policyAdmin,
+    body: JSON.stringify({ version: POLICY_VERSION, product: 'PL', rules: DEFAULT_RULES }),
   });
-  await fetch(`${ORCHESTRATOR_URL}/policy/${POLICY_VERSION}/activate`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ approvedBy: 'seed-script-approver' }),
-  });
+  if (!draft.ok) throw new Error(`drafting policy failed (${draft.status}): ${await draft.text()}`);
+
+  const creditManager = await login(CREDIT_MANAGER_USERNAME);
+  const activated = await fetch(`${ORCHESTRATOR_URL}/policy/${POLICY_VERSION}/activate`, { method: 'POST', headers: creditManager });
+  if (!activated.ok) throw new Error(`activating policy failed (${activated.status}): ${await activated.text()}`);
 }
 
 async function submitOne() {

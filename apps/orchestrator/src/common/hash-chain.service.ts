@@ -4,7 +4,8 @@ import { Prisma, PipelineStage } from '@prisma/client';
 import { PrismaService } from './prisma.service';
 
 export interface AppendEventInput {
-  applicationId: string;
+  /** null for governance events not tied to one application (POLICY_* stages) */
+  applicationId: string | null;
   stage: PipelineStage;
   input: unknown;
   output: unknown;
@@ -44,7 +45,7 @@ function sortKeysDeep(value: unknown): unknown {
  * (pre-stringified) input/output text. Wrapping already-string fields in an outer object
  * and JSON.stringify-ing that is safe -- JSON string-escaping is lossless and never
  * reformats digits, unlike re-serializing a nested number through jsonb. */
-function eventCanonicalString(applicationId: string, stage: string, inputText: string, outputText: string, durationMs: number): string {
+function eventCanonicalString(applicationId: string | null, stage: string, inputText: string, outputText: string, durationMs: number): string {
   return canonicalize({ applicationId, stage, input: inputText, output: outputText, durationMs });
 }
 
