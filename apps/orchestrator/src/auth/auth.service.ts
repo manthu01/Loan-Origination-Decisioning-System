@@ -46,6 +46,10 @@ export class AuthService {
     return user;
   }
 
+  findByUsername(username: string) {
+    return this.prisma.user.findUnique({ where: { username } });
+  }
+
   async issueTokens(user: User): Promise<IssuedTokens> {
     const payload: AccessTokenPayload = { sub: user.id, username: user.username, role: user.role };
     const accessToken = this.jwt.sign(payload, { secret: jwtAccessSecret(), expiresIn: ACCESS_TOKEN_TTL });

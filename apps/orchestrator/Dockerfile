@@ -17,6 +17,8 @@ COPY --from=build /repo/node_modules ./node_modules
 COPY --from=build /repo/apps/orchestrator/dist ./dist
 COPY --from=build /repo/apps/orchestrator/package.json ./
 COPY --from=build /repo/packages/db/prisma ./prisma
+# the seed script runs inside this container for the demo reset (dist/scripts/demo-reset.js)
+COPY scripts/seed.js ./scripts/seed.js
 
 EXPOSE 3001
 # apply pending migrations, then start -- the append-only DecisionEvent rule and every

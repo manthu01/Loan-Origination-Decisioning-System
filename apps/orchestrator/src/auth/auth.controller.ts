@@ -1,4 +1,4 @@
-import { Body, Controller, Get, HttpCode, Post, Req, Res, UnauthorizedException, UseGuards } from '@nestjs/common';
+import { Body, Controller, Get, HttpCode, NotFoundException, Post, Req, Res, UnauthorizedException, UseGuards } from '@nestjs/common';
 import { Throttle, ThrottlerGuard } from '@nestjs/throttler';
 import { UserRole } from '@prisma/client';
 import { IsNotEmpty, IsString } from 'class-validator';
@@ -7,6 +7,7 @@ import { REFRESH_COOKIE_NAME, REFRESH_COOKIE_PATH } from './auth.config';
 import { AuthService, IssuedTokens, toAuthUser } from './auth.service';
 import { AuthUser } from './auth.types';
 import { CurrentUser, Public, Roles } from './decorators';
+import { DEMO_USERS, isDemoMode } from './demo';
 
 export class LoginDto {
   @IsString()
@@ -16,6 +17,12 @@ export class LoginDto {
   @IsString()
   @IsNotEmpty()
   password!: string;
+}
+
+export class DemoLoginDto {
+  @IsString()
+  @IsNotEmpty()
+  username!: string;
 }
 
 function refreshCookieOptions(maxAge: number): CookieOptions {
@@ -46,6 +53,33 @@ export class AuthController {
   @Throttle({ default: { limit: 20, ttl: 15 * 60_000 } })
   async login(@Body() dto: LoginDto, @Res({ passthrough: true }) res: Response) {
     const user = await this.authService.validateCredentials(dto.username, dto.password);
+    const tokens = await this.authService.issueTokens(user);
+    this.setRefreshCookie(res, tokens);
+    return { accessToken: tokens.accessToken, user: toAuthUser(user) };
+  }
+
+  /** Lets the console discover demo mode at runtime (no rebuild to switch it on/off). */
+  @Public()
+  @Get('demo')
+  demo() {
+    return isDemoMode() ? { enabled: true, users: DEMO_USERS } : { enabled: false, users: [] };
+  }
+
+  /** One-click sign-in as a seeded demo account, so visitors can walk the maker-checker
+   * flow without passwords. 404 unless DEMO_MODE=true, and only for the switcher's
+   * accounts -- it can't be used to become an arbitrary user. */
+  @Public()
+  @Post('demo-login')
+  @HttpCode(200)
+  @UseGuards(ThrottlerGuard)
+  @Throttle({ default: { limit: 60, ttl: 15 * 60_000 } })
+  async demoLogin(@Body() dto: DemoLoginDto, @Res({ passthrough: true }) res: Response) {
+    if (!isDemoMode()) throw new NotFoundException();
+    if (!DEMO_USERS.some((u) => u.username === dto.username)) {
+      throw new UnauthorizedException('Not a demo account.');
+    }
+    const user = await this.authService.findByUsername(dto.username);
+    if (!user) throw new UnauthorizedException('Demo accounts have not been seeded yet.');
     const tokens = await this.authService.issueTokens(user);
     this.setRefreshCookie(res, tokens);
     return { accessToken: tokens.accessToken, user: toAuthUser(user) };

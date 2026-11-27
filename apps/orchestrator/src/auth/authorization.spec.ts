@@ -13,6 +13,7 @@ import { AuditController } from '../audit/audit.controller';
 import { ReplayService } from '../audit/replay.service';
 import { HashChainService } from '../common/hash-chain.service';
 import { IdempotencyService } from '../common/idempotency.service';
+import { INTAKE_RATE_LIMIT_PER_MINUTE } from '../common/intake-throttler.guard';
 import { PrismaService } from '../common/prisma.service';
 import { validationPipeOptions } from '../common/validation';
 import { DecisionsController } from '../decisions/decisions.controller';
@@ -60,6 +61,10 @@ describe('authorization (HTTP, real guards + validation)', () => {
   const policy = { createDraft: jest.fn(), activate: jest.fn(), reject: jest.fn(), list: jest.fn(), findActive: jest.fn(), findByVersion: jest.fn() };
   const applications = { submit: jest.fn(), findById: jest.fn() };
   const decisions = { stats: jest.fn(), queue: jest.fn() };
+  const auth = {
+    findByUsername: jest.fn(async (username: string) => Object.values(USERS).find((u) => u.username === username) ?? null),
+    issueTokens: jest.fn(async () => ({ accessToken: 'demo-token', refreshToken: 'r', refreshTokenExpiresAt: new Date(Date.now() + 60_000) })),
+  };
 
   const tokenFor = (userId: string, roleClaim?: UserRole) =>
     jwt.sign({ sub: userId, username: USERS[userId].username, role: roleClaim ?? USERS[userId].role }, { secret: jwtAccessSecret(), expiresIn: '5m' });
@@ -72,7 +77,7 @@ describe('authorization (HTTP, real guards + validation)', () => {
       providers: [
         JwtStrategy,
         { provide: PrismaService, useValue: { user: { findUnique: jest.fn(async ({ where }: any) => USERS[where.id] ?? null) } } },
-        { provide: AuthService, useValue: {} },
+        { provide: AuthService, useValue: auth },
         { provide: OverrideProposalsService, useValue: overrides },
         { provide: DecisionsService, useValue: decisions },
         { provide: PolicyService, useValue: policy },
@@ -170,6 +175,53 @@ describe('authorization (HTTP, real guards + validation)', () => {
     it('authorizes on the role stored for the user, not the role claimed in the token', async () => {
       const inflated = jwt.sign({ sub: 'U-v1', username: 'viewer1', role: 'CREDIT_MANAGER' }, { secret: jwtAccessSecret() });
       await request(app.getHttpServer()).post('/override-proposals/OP1/approve').set('Authorization', `Bearer ${inflated}`).send({}).expect(403);
+    });
+  });
+
+  describe('intake rate limit', () => {
+    afterEach(() => {
+      delete process.env.INTAKE_RATE_LIMIT_EXEMPT_LOOPBACK;
+    });
+
+    it('returns 429 once a client exceeds the per-minute limit', async () => {
+      process.env.INTAKE_RATE_LIMIT_EXEMPT_LOOPBACK = 'false'; // supertest connects over loopback
+      applications.submit.mockResolvedValue({ decision: { outcome: 'APPROVE' } });
+      const statuses: number[] = [];
+      for (let i = 0; i < INTAKE_RATE_LIMIT_PER_MINUTE + 1; i++) {
+        statuses.push((await request(app.getHttpServer()).post('/applications').send(validApplication)).status);
+      }
+      expect(statuses.slice(0, -1).every((s) => s === 201)).toBe(true);
+      expect(statuses.at(-1)).toBe(429);
+    });
+  });
+
+  describe('demo mode', () => {
+    afterEach(() => {
+      delete process.env.DEMO_MODE;
+    });
+
+    it('is off by default: no demo users advertised, demo-login is a 404', async () => {
+      const res = await request(app.getHttpServer()).get('/auth/demo').expect(200);
+      expect(res.body).toEqual({ enabled: false, users: [] });
+      await request(app.getHttpServer()).post('/auth/demo-login').send({ username: 'analyst1' }).expect(404);
+      expect(auth.issueTokens).not.toHaveBeenCalled();
+    });
+
+    it('when on, signs in as a switcher account without a password and sets the refresh cookie', async () => {
+      process.env.DEMO_MODE = 'true';
+      const listed = await request(app.getHttpServer()).get('/auth/demo').expect(200);
+      expect(listed.body.users.map((u: { label: string }) => u.label)).toEqual(['Analyst A', 'Analyst B', 'Credit Manager', 'Policy Admin']);
+
+      const res = await request(app.getHttpServer()).post('/auth/demo-login').send({ username: 'manager1' }).expect(200);
+      expect(res.body.user).toEqual(expect.objectContaining({ username: 'manager1', role: 'CREDIT_MANAGER' }));
+      expect(res.headers['set-cookie']?.[0]).toMatch(/HttpOnly/);
+    });
+
+    it('when on, still refuses accounts that are not on the switcher', async () => {
+      process.env.DEMO_MODE = 'true';
+      await request(app.getHttpServer()).post('/auth/demo-login').send({ username: 'viewer1' }).expect(401);
+      await request(app.getHttpServer()).post('/auth/demo-login').send({ username: 'someone-real' }).expect(401);
+      expect(auth.issueTokens).not.toHaveBeenCalled();
     });
   });
 
