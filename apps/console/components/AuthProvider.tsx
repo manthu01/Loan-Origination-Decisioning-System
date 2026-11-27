@@ -2,14 +2,16 @@
 
 import { createContext, useContext, useEffect, useState } from 'react';
 import { usePathname, useRouter } from 'next/navigation';
-import { login, logout, refreshSession, SessionUser, subscribe } from '@/lib/session';
+import { DemoInfo, demoLogin, fetchDemoInfo, login, logout, refreshSession, SessionUser, subscribe } from '@/lib/session';
 
 type AuthStatus = 'loading' | 'authenticated' | 'anonymous';
 
 interface AuthContextValue {
   status: AuthStatus;
   user: SessionUser | null;
+  demo: DemoInfo;
   login: typeof login;
+  demoLogin: typeof demoLogin;
   logout: typeof logout;
 }
 
@@ -24,6 +26,7 @@ export function useAuth() {
 export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [status, setStatus] = useState<AuthStatus>('loading');
   const [user, setUser] = useState<SessionUser | null>(null);
+  const [demo, setDemo] = useState<DemoInfo>({ enabled: false, users: [] });
 
   useEffect(() => {
     const unsubscribe = subscribe((u) => {
@@ -34,10 +37,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     refreshSession().then((ok) => {
       if (!ok) setStatus('anonymous');
     });
+    fetchDemoInfo().then(setDemo);
     return unsubscribe;
   }, []);
 
-  return <AuthContext.Provider value={{ status, user, login, logout }}>{children}</AuthContext.Provider>;
+  return <AuthContext.Provider value={{ status, user, demo, login, demoLogin, logout }}>{children}</AuthContext.Provider>;
 }
 
 /** Client-side route gate: everything except /login needs a session. The API enforces

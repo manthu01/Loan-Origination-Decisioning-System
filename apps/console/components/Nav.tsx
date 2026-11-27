@@ -17,7 +17,7 @@ const LINKS: { href: string; label: string; permission?: Permission }[] = [
 export function Nav() {
   const pathname = usePathname();
   const router = useRouter();
-  const { status, user, logout } = useAuth();
+  const { status, user, demo, logout } = useAuth();
   const [pendingCount, setPendingCount] = useState<number | null>(null);
   const isManager = can(user, 'reviewOverride');
 
@@ -70,6 +70,19 @@ export function Nav() {
             {user.displayName}
             <span className="ml-1.5 rounded bg-slate-100 px-1.5 py-0.5 text-xs font-medium text-slate-600">{ROLE_LABELS[user.role]}</span>
           </span>
+          {demo.enabled && (
+            // back to the switcher, then straight back to this page as the new role --
+            // the propose-as-analyst / approve-as-manager hand-off in one click each
+            <button
+              className="text-xs font-medium text-slate-700 hover:underline"
+              onClick={async () => {
+                await logout();
+                router.replace(`/login?next=${encodeURIComponent(pathname)}`);
+              }}
+            >
+              Switch role
+            </button>
+          )}
           <button
             className="text-xs text-slate-500 hover:underline"
             onClick={async () => {

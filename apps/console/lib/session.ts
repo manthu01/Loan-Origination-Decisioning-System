@@ -61,6 +61,31 @@ export async function login(username: string, password: string): Promise<Session
   return session.user;
 }
 
+export interface DemoInfo {
+  enabled: boolean;
+  users: Array<SessionUser & { label: string }>;
+}
+
+/** Whether the orchestrator runs with DEMO_MODE=true, and which accounts the role
+ * switcher offers. Discovered at runtime, so demo mode needs no console rebuild. */
+export async function fetchDemoInfo(): Promise<DemoInfo> {
+  try {
+    const res = await fetch(`${API_BASE_URL}/auth/demo`, { cache: 'no-store' });
+    return res.ok ? ((await res.json()) as DemoInfo) : { enabled: false, users: [] };
+  } catch {
+    return { enabled: false, users: [] };
+  }
+}
+
+/** One-click sign-in as a seeded demo account (demo mode only; no password involved). */
+export async function demoLogin(username: string): Promise<SessionUser> {
+  const res = await postAuth('/auth/demo-login', { username });
+  if (!res.ok) throw new Error(res.status === 429 ? 'Too many sign-ins. Try again in a few minutes.' : 'Demo sign-in is unavailable right now.');
+  const session = (await res.json()) as AuthResponse;
+  setSession(session);
+  return session.user;
+}
+
 export async function logout() {
   try {
     await postAuth('/auth/logout');
