@@ -1,7 +1,9 @@
-import { Body, ConflictException, Controller, Get, Headers, NotFoundException, Param, Post, Query } from '@nestjs/common';
+import { Body, ConflictException, Controller, Get, Headers, NotFoundException, Param, Post, Query, UseGuards } from '@nestjs/common';
+import { Throttle } from '@nestjs/throttler';
 import { UserRole } from '@prisma/client';
 import { Public, Roles } from '../auth/decorators';
 import { IdempotencyService } from '../common/idempotency.service';
+import { INTAKE_RATE_LIMIT_PER_MINUTE, IntakeThrottlerGuard } from '../common/intake-throttler.guard';
 import { DecisionsService } from '../decisions/decisions.service';
 import { ApplicationsService } from './applications.service';
 import { CreateApplicationDto } from './dto/create-application.dto';
@@ -41,8 +43,10 @@ export class ApplicationsController {
   }
 
   /** Intake is the external channel (a partner, a mobile app), so it carries no staff
-   * login -- idempotency keys still apply. */
+   * login -- idempotency keys and a per-IP rate limit still apply. */
   @Public()
+  @UseGuards(IntakeThrottlerGuard)
+  @Throttle({ default: { limit: INTAKE_RATE_LIMIT_PER_MINUTE, ttl: 60_000 } })
   @Post()
   async create(@Headers('idempotency-key') idempotencyKey: string | undefined, @Body() dto: CreateApplicationDto) {
     if (!idempotencyKey) {
