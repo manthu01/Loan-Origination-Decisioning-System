@@ -1,10 +1,12 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { api, ApiError, Policy, PolicyRule, SimulationResult } from '@/lib/api';
 import { can, requires } from '@/lib/roles';
 import { useAuth } from '@/components/AuthProvider';
 
+// Fallback only: the editor starts from the active policy when one exists, so a simulation
+// compares like with like instead of dropping every rule this template lacks.
 const DEFAULT_RULES: PolicyRule[] = [
   { id: 'AGE_MIN', priority: 10, expr: 'applicant.age >= 21', onFail: 'DECLINE', reason: 'R101' },
   { id: 'MIN_INCOME', priority: 20, expr: 'applicant.monthlyIncome >= 25000', onFail: 'DECLINE', reason: 'R110' },
@@ -31,10 +33,35 @@ export default function PolicyPage() {
   const [rejecting, setRejecting] = useState<{ version: string; reason: string } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
+  // set once the user edits the rules or loads a policy, so a refresh never overwrites their draft
+  const editorTouched = useRef(false);
+
+  function loadIntoEditor(p: Policy) {
+    editorTouched.current = true;
+    fillEditor(p);
+  }
+
+  function fillEditor(p: Policy) {
+    setProduct(p.product);
+    // saved versions are immutable, so a Policy Admin loading one starts a new draft from its rules
+    setVersion(canDraft ? '' : p.version);
+    setRulesText(JSON.stringify(p.rules, null, 2));
+    setSimResult(null);
+  }
 
   function loadPolicies() {
-    api.policies().then(setPolicies).catch((e) => setError(String(e)));
+    api
+      .policies()
+      .then((ps) => {
+        setPolicies(ps);
+        if (editorTouched.current) return;
+        const active = ps.find((p) => p.status === 'ACTIVE' && p.product === product);
+        if (active) fillEditor(active);
+      })
+      .catch((e) => setError(String(e)));
   }
+  // load once on mount; later reloads after save/activate/reject call loadPolicies directly
+  // eslint-disable-next-line react-hooks/exhaustive-deps
   useEffect(loadPolicies, []);
 
   function parseRules(): PolicyRule[] | null {
@@ -108,14 +135,6 @@ export default function PolicyPage() {
     }
   }
 
-  function loadIntoEditor(p: Policy) {
-    setProduct(p.product);
-    // saved versions are immutable, so a Policy Admin loading one starts a new draft from its rules
-    setVersion(canDraft ? '' : p.version);
-    setRulesText(JSON.stringify(p.rules, null, 2));
-    setSimResult(null);
-  }
-
   function reviewActions(p: Policy) {
     if (!canReview) return <span className="text-xs text-slate-400">{requires('reviewPolicy')}</span>;
     if (p.createdBy === user?.id) return <span className="text-xs text-slate-400">You drafted this</span>;
@@ -177,7 +196,10 @@ export default function PolicyPage() {
                 className="input font-mono text-xs"
                 rows={16}
                 value={rulesText}
-                onChange={(e) => setRulesText(e.target.value)}
+                onChange={(e) => {
+                  editorTouched.current = true;
+                  setRulesText(e.target.value);
+                }}
                 spellCheck={false}
               />
             </div>
