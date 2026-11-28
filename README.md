@@ -2,6 +2,12 @@
 
 > [Design doc](docs/design-doc.md) · [Measured metrics](docs/measured-metrics.md)
 
+![CreditFlow demo: an analyst proposes an override on a REFER case, a credit manager approves it, the audit entry records both, then a what-if simulation of a stricter income rule](docs/demo.gif)
+
+*An analyst proposes an override on a REFER case; a different user, the credit manager,
+approves it; the audit entry records both. Then a what-if run of a stricter minimum-income
+rule against the last 500 applications.*
+
 A loan application arrives through an API. It is deduplicated, KYC-validated, enriched
 with bureau data, evaluated against a versioned policy rule set, scored by a credit risk
 model, assigned a limit and a risk-based price, and returned as `APPROVE` / `REFER` /
@@ -19,14 +25,16 @@ point of this project — see [why each piece matters to a bank](docs/design-doc
 Fully built and verified end to end against a real Postgres/Redis/scoring-service stack
 in a running browser, not just unit tests: the scorecard, the scoring service, the rules
 engine + versioned policy + what-if simulator, the full orchestration pipeline, the
-hash-chained audit log + replay, and the credit-ops console. Seeded with 500+ applications
+hash-chained audit log + replay, and the credit-ops console. Access is behind JWT auth
+with roles (analyst, credit manager, policy admin), and overrides and policy changes need
+two different people (maker-checker). Seeded with 500+ applications
 run through the real pipeline for demo content. See the
 [engineering notes](docs/design-doc.md#engineering-notes--bugs-found) in the design doc
 for bugs found by using the built system and how they were fixed.
 
 Known gaps: only the `PL` product has a seeded policy (`BL`/`AUTO` policies would need
 their own rule sets — the engine supports it, none are authored); the applicant portal
-was deprioritized behind the core decisioning work (Swagger/the console's queue is the
+was deprioritized behind the core decisioning work (the REST API and the console's queue are the
 front door); there is no hosted deployment yet (see [Demo image](#demo-image)).
 
 ## Architecture
