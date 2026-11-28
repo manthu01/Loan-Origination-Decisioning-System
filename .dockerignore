@@ -1,0 +1,11 @@
+**/node_modules
+**/.next
+**/dist
+**/__pycache__
+**/.venv
+.git
+.env
+.env.*
+!.env.example
+*.pdf
+ml/scorecard/data/*.csv

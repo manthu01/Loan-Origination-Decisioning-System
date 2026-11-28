@@ -27,8 +27,7 @@ for bugs found by using the built system and how they were fixed.
 Known gaps: only the `PL` product has a seeded policy (`BL`/`AUTO` policies would need
 their own rule sets — the engine supports it, none are authored); the applicant portal
 was deprioritized behind the core decisioning work (Swagger/the console's queue is the
-front door); no cloud deployment is provisioned (Docker Compose + CI are real, standing up
-Vercel/Render/Neon/Upstash accounts needs credentials this repo doesn't hold).
+front door).
 
 ## Architecture
 
@@ -64,6 +63,30 @@ node scripts/seed.js 500   # populate the console/dashboard/simulator with real 
 
 Console: http://localhost:3000 · Orchestrator API: http://localhost:3001 · Scoring
 service: http://localhost:8000.
+
+## Public demo
+
+The public demo runs as a single-container Hugging Face Docker Space
+([`deploy/hf/`](deploy/hf)): Postgres, Redis, the scoring service, the orchestrator and
+the console in one image, with `DEMO_MODE=true` (role switcher, "resets nightly" banner,
+per-IP intake limit). The console proxies `/api/*` to the orchestrator, so the browser
+sees one origin and the refresh cookie stays first-party and `SameSite=strict`. Use the
+direct `*.hf.space` URL: inside the Space page's iframe the cookie is third-party and
+session refresh is blocked.
+
+Data lives in the container's `/tmp`. A restart, or the Space waking from sleep, boots a
+freshly seeded demo (500 applications through the real pipeline), and a timer inside the
+container re-runs the demo reset at 03:00 IST.
+
+To build and run the same image from a local checkout:
+
+```bash
+docker build -f deploy/hf/Dockerfile --build-context src=. -t creditflow-hf .
+docker run --rm -p 7860:7860 creditflow-hf   # http://localhost:7860
+```
+
+The Space itself holds only `deploy/hf/Dockerfile` and `deploy/hf/README.md`. Its build
+clones this repo at `REF` (default `main`); bump `REF` to deploy a new commit.
 
 ## Model documentation
 

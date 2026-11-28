@@ -24,6 +24,12 @@ const COUNT = Number(process.argv[2] ?? 500);
 const CONCURRENCY = Number(process.env.SEED_CONCURRENCY ?? 20);
 // same fallback as apps/orchestrator/src/scripts/seed-users.ts
 const SEED_USER_PASSWORD = process.env.SEED_USER_PASSWORD ?? 'creditflow-dev';
+// Exempts the seed from the public intake rate limit where the loopback exemption is off
+// (the single-container demo, see apps/orchestrator/src/common/intake-throttler.guard.ts).
+const INTAKE_HEADERS = {
+  'Content-Type': 'application/json',
+  ...(process.env.INTAKE_RATE_LIMIT_BYPASS_TOKEN ? { 'X-Intake-Bypass': process.env.INTAKE_RATE_LIMIT_BYPASS_TOKEN } : {}),
+};
 const POLICY_ADMIN_USERNAME = process.env.SEED_POLICY_ADMIN ?? 'policy1';
 const CREDIT_MANAGER_USERNAME = process.env.SEED_CREDIT_MANAGER ?? 'manager1';
 
@@ -127,7 +133,7 @@ async function submitOne() {
   try {
     const res = await fetch(`${ORCHESTRATOR_URL}/applications`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: INTAKE_HEADERS,
       body: JSON.stringify(body),
     });
     const json = await res.json();

@@ -1,3 +1,4 @@
+import { timingSafeEqual } from 'crypto';
 import { ExecutionContext, Injectable } from '@nestjs/common';
 import { ThrottlerGuard } from '@nestjs/throttler';
 import type { Request } from 'express';
@@ -12,17 +13,32 @@ const LOOPBACK = new Set(['127.0.0.1', '::1', '::ffff:127.0.0.1']);
  * main.ts) -- behind Caddy and the console's /api rewrite that's the real visitor, not
  * the proxy, so one busy visitor can't exhaust the limit for everyone.
  *
- * Requests arriving on a loopback *socket* skip the limit: that's the seed and nightly
- * demo reset running inside the orchestrator's own container. This checks the socket's
- * address, never a forwarded header, so it can't be spoofed from outside. Set
- * INTAKE_RATE_LIMIT_EXEMPT_LOOPBACK=false to limit loopback too (tests, and local Docker
- * Desktop, where container-to-host traffic arrives from 127.0.0.1).
+ * Two ways to skip the limit, both for the seed and nightly demo reset:
+ *
+ * - A loopback *socket*: the scripts running inside the orchestrator's own container. The
+ *   socket address can't be spoofed from outside. Set INTAKE_RATE_LIMIT_EXEMPT_LOOPBACK=false
+ *   wherever visitor traffic can also arrive over loopback: the single-container Hugging
+ *   Face deploy, where the console's /api rewrite connects on 127.0.0.1, and local Docker
+ *   Desktop, where container-to-host traffic does.
+ * - The X-Intake-Bypass header matching INTAKE_RATE_LIMIT_BYPASS_TOKEN, a secret that never
+ *   leaves the server. Unset means no token bypass.
  */
+export const INTAKE_BYPASS_HEADER = 'x-intake-bypass';
+
+function bypassTokenMatches(header: string | string[] | undefined): boolean {
+  const expected = process.env.INTAKE_RATE_LIMIT_BYPASS_TOKEN;
+  if (!expected || typeof header !== 'string') return false;
+  const a = Buffer.from(header);
+  const b = Buffer.from(expected);
+  return a.length === b.length && timingSafeEqual(a, b);
+}
+
 @Injectable()
 export class IntakeThrottlerGuard extends ThrottlerGuard {
   protected async shouldSkip(context: ExecutionContext): Promise<boolean> {
-    if (process.env.INTAKE_RATE_LIMIT_EXEMPT_LOOPBACK === 'false') return false;
     const req = context.switchToHttp().getRequest<Request>();
+    if (bypassTokenMatches(req.headers?.[INTAKE_BYPASS_HEADER])) return true;
+    if (process.env.INTAKE_RATE_LIMIT_EXEMPT_LOOPBACK === 'false') return false;
     return LOOPBACK.has(req.socket?.remoteAddress ?? '');
   }
 
