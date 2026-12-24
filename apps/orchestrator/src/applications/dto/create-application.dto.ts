@@ -1,5 +1,5 @@
 import { Type } from 'class-transformer';
-import { IsIn, IsNotEmpty, IsNumber, IsOptional, IsString, Min, ValidateNested } from 'class-validator';
+import { IsIn, IsNotEmpty, IsNumber, IsObject, IsOptional, IsString, Min, ValidateNested } from 'class-validator';
 
 export class ApplicantDto {
   @IsString()
@@ -61,11 +61,14 @@ export class ApplicationDetailsDto {
   estimatedEmi!: number;
 }
 
+// IsObject because ValidateNested alone accepts a missing section (or an empty array).
 export class CreateApplicationDto {
+  @IsObject()
   @ValidateNested()
   @Type(() => ApplicantDto)
   applicant!: ApplicantDto;
 
+  @IsObject()
   @ValidateNested()
   @Type(() => ApplicationDetailsDto)
   application!: ApplicationDetailsDto;
