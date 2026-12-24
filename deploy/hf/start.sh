@@ -59,7 +59,12 @@ ORCHESTRATOR_URL=http://127.0.0.1:3001 node scripts/seed.js "$DEMO_SEED_COUNT"
     now=$(date -u +%s)
     next=$(date -u -d "today 21:30" +%s)
     [ "$next" -le "$now" ] && next=$((next + 86400))
-    sleep $((next - now))
+    # Re-check the clock after each sleep: if it was stepped back meanwhile, waking early
+    # would reset now and then again at the real time.
+    while [ "$now" -lt "$next" ]; do
+      sleep $((next - now))
+      now=$(date -u +%s)
+    done
     log "nightly demo reset"
     (cd apps/orchestrator && node dist/scripts/demo-reset.js) || log "demo reset failed"
   done
