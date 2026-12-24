@@ -13,7 +13,7 @@ import { validationPipeOptions } from './common/validation';
 
 async function bootstrap() {
   const app = await NestFactory.create<NestExpressApplication>(AppModule);
-  // Behind proxies (Caddy -> console /api rewrite) set TRUST_PROXY to the hop count, e.g. 2,
+  // Behind proxies set TRUST_PROXY to the hop count (1 for Caddy -> console /api rewrite),
   // so req.ip -- and the intake rate limit -- see the real client instead of the proxy.
   if (process.env.TRUST_PROXY) {
     const hops = Number(process.env.TRUST_PROXY);

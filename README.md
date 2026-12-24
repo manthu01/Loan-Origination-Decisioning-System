@@ -56,6 +56,7 @@ ml/
   scorecard/         WOE/IV scorecard training pipeline + XGBoost challenger
 scripts/
   seed.js            Seeds realistic applications through the real pipeline
+  nightly-reset.sh   Seeds and nightly-resets the public demo
   check-access.js    Checks every route against the expected roles on a running stack
 docs/
   design-doc.md
@@ -95,6 +96,33 @@ which now needs a paid HF plan: the Space holds only `deploy/hf/Dockerfile` and
 `deploy/hf/README.md`, and its build clones this repo at `REF` (default `main`). Open
 the direct `*.hf.space` URL, not the Space page: inside the page's iframe the refresh
 cookie is third-party and session refresh is blocked.
+
+## Running the demo on a server
+
+[`docker-compose.prod.yml`](docker-compose.prod.yml) runs the same public demo as separate
+containers on one VM, behind a reverse proxy that terminates TLS (Caddy, on the external
+`demo-proxy` Docker network). Only the console joins that network, and no container
+publishes a host port.
+
+```bash
+cp .env.prod.example .env.prod        # hostname and four generated secrets
+docker network create demo-proxy      # once per VM
+docker compose -f docker-compose.prod.yml --env-file .env.prod up -d --build --wait
+```
+
+```
+credit.example.com {
+  reverse_proxy creditflow-console:3000
+}
+```
+
+The `demo-reset` service seeds 500 applications on first boot and resets the demo at
+03:00 IST every night. To check access control on the running stack:
+
+```bash
+docker compose -f docker-compose.prod.yml --env-file .env.prod exec orchestrator \
+  sh -c 'API_URL=http://localhost:3001 node ../../scripts/check-access.js'
+```
 
 ## Model documentation
 

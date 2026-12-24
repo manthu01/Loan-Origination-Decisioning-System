@@ -52,23 +52,8 @@ log "seeding demo users and ${DEMO_SEED_COUNT} applications"
 (cd apps/orchestrator && node dist/scripts/seed-users.js)
 ORCHESTRATOR_URL=http://127.0.0.1:3001 node scripts/seed.js "$DEMO_SEED_COUNT"
 
-# Nightly reset at 03:00 IST (21:30 UTC), as the demo banner promises. A failed reset is
-# logged and retried the next night; it never takes the demo down.
-(
-  while true; do
-    now=$(date -u +%s)
-    next=$(date -u -d "today 21:30" +%s)
-    [ "$next" -le "$now" ] && next=$((next + 86400))
-    # Re-check the clock after each sleep: if it was stepped back meanwhile, waking early
-    # would reset now and then again at the real time.
-    while [ "$now" -lt "$next" ]; do
-      sleep $((next - now))
-      now=$(date -u +%s)
-    done
-    log "nightly demo reset"
-    (cd apps/orchestrator && node dist/scripts/demo-reset.js) || log "demo reset failed"
-  done
-) &
+# Nightly reset at 03:00 IST, in the background.
+(cd apps/orchestrator && exec bash ../../scripts/nightly-reset.sh) &
 
 log "console on :7860"
 (cd apps/console && exec npx next start -H 0.0.0.0 -p 7860) &

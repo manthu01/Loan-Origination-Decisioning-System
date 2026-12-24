@@ -1,0 +1,148 @@
+# Public demo on the shared VM, behind Caddy, which terminates TLS for credit.<domain> and
+# proxies to creditflow-console:3000 over the external `demo-proxy` network. Nothing here
+# publishes a host port.
+#
+#   cp .env.prod.example .env.prod        # fill in; never commit it
+#   docker network create demo-proxy      # once per VM
+#   docker compose -f docker-compose.prod.yml --env-file .env.prod up -d --build --wait
+#
+# The browser only ever talks to the console, which proxies /api/* to the orchestrator: one
+# origin, so no CORS and a first-party SameSite=strict refresh cookie.
+
+# Not "creditflow": that is the dev stack's project name, and sharing it would share its
+# database volume, which the nightly reset wipes.
+name: creditflow-demo
+
+x-ops: &ops
+  restart: unless-stopped
+  # Without a cap, json-file logs grow until the disk is full.
+  logging:
+    driver: json-file
+    options:
+      max-size: "10m"
+      max-file: "3"
+
+x-orchestrator-env: &orchestrator-env
+  NODE_ENV: production
+  DEMO_MODE: "true"
+  DEMO_SEED_COUNT: ${DEMO_SEED_COUNT:-500}
+  DATABASE_URL: postgresql://creditflow:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env.prod}@postgres:5432/creditflow?schema=public
+  REDIS_URL: redis://redis:6379
+  SEED_USER_PASSWORD: ${SEED_USER_PASSWORD:?set SEED_USER_PASSWORD in .env.prod}
+  # Lets the demo-reset container seed past the public intake limit.
+  INTAKE_RATE_LIMIT_BYPASS_TOKEN: ${INTAKE_RATE_LIMIT_BYPASS_TOKEN:?set INTAKE_RATE_LIMIT_BYPASS_TOKEN in .env.prod}
+
+services:
+  postgres:
+    <<: *ops
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: creditflow
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env.prod}
+      POSTGRES_DB: creditflow
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U creditflow"]
+      interval: 10s
+      timeout: 3s
+      retries: 10
+
+  redis:
+    <<: *ops
+    image: redis:7-alpine
+    # Only idempotency keys live here; losing them on a restart is fine.
+    command: ["redis-server", "--save", "", "--appendonly", "no"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 10
+
+  scoring-service:
+    <<: *ops
+    build: ./apps/scoring-service
+    environment:
+      SCORECARD_MODEL_PATH: /app/artifacts/scorecard-v1.2.json
+      CHALLENGER_MODEL_PATH: /app/artifacts/xgb-v0.4.json
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://127.0.0.1:8000/health', timeout=3)"]
+      interval: 15s
+      timeout: 5s
+      retries: 8
+      start_period: 30s
+
+  orchestrator:
+    <<: *ops
+    build:
+      context: .
+      dockerfile: apps/orchestrator/Dockerfile
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      scoring-service:
+        condition: service_healthy
+    environment:
+      <<: *orchestrator-env
+      PORT: 3001
+      SCORING_SERVICE_URL: http://scoring-service:8000
+      CONSOLE_ORIGIN: https://${DEMO_HOST:?set DEMO_HOST in .env.prod}
+      JWT_ACCESS_SECRET: ${JWT_ACCESS_SECRET:?set JWT_ACCESS_SECRET in .env.prod}
+      REFRESH_COOKIE_PATH: /api/auth
+      INTAKE_RATE_LIMIT_PER_MINUTE: ${INTAKE_RATE_LIMIT_PER_MINUTE:-20}
+      # One hop: Caddy writes the visitor's IP to X-Forwarded-For (dropping whatever the
+      # visitor sent) and the console's rewrite passes it on without adding an entry.
+      TRUST_PROXY: "1"
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3001/health').then((r) => process.exit(r.ok ? 0 : 1), () => process.exit(1))"]
+      interval: 15s
+      timeout: 5s
+      retries: 8
+      start_period: 40s
+
+  # Seeds the demo on first boot, then resets it at 03:00 IST every night. A service rather
+  # than a host cron job, so the VM needs no setup and it survives a reboot with the stack.
+  demo-reset:
+    <<: *ops
+    build:
+      context: .
+      dockerfile: apps/orchestrator/Dockerfile
+    command: ["bash", "../../scripts/nightly-reset.sh", "--seed-now"]
+    depends_on:
+      orchestrator:
+        condition: service_healthy
+    environment:
+      <<: *orchestrator-env
+      ORCHESTRATOR_URL: http://orchestrator:3001
+
+  console:
+    <<: *ops
+    build:
+      context: .
+      dockerfile: apps/console/Dockerfile
+      args:
+        NEXT_PUBLIC_API_BASE_URL: /api
+        ORCHESTRATOR_INTERNAL_URL: http://orchestrator:3001
+    # Fixed name: the shared Caddyfile proxies to creditflow-console:3000.
+    container_name: creditflow-console
+    depends_on:
+      orchestrator:
+        condition: service_healthy
+    networks:
+      - default
+      - demo-proxy
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/login').then((r) => process.exit(r.ok ? 0 : 1), () => process.exit(1))"]
+      interval: 15s
+      timeout: 5s
+      retries: 8
+      start_period: 20s
+
+volumes:
+  pgdata:
+
+networks:
+  demo-proxy:
+    external: true

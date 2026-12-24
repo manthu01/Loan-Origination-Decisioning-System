@@ -61,7 +61,8 @@ services:
 
   console:
     build:
-      context: ./apps/console
+      context: .
+      dockerfile: apps/console/Dockerfile
       args:
         # Next.js bakes NEXT_PUBLIC_* vars in at build time, not runtime -- this must be
         # reachable from the *browser*, not from inside the compose network, so it points
