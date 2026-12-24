@@ -56,6 +56,7 @@ ml/
   scorecard/         WOE/IV scorecard training pipeline + XGBoost challenger
 scripts/
   seed.js            Seeds realistic applications through the real pipeline
+  check-access.js    Checks every route against the expected roles on a running stack
 docs/
   design-doc.md
   measured-metrics.md

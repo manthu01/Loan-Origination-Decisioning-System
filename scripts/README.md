@@ -20,3 +20,18 @@ engine supports multiple products, this script just doesn't author policies for 
 
 Environment variables: `ORCHESTRATOR_URL` (default `http://localhost:3001`),
 `SEED_CONCURRENCY` (default `20`), `SEED_DEBUG=1` to print individual failure reasons.
+
+## check-access.js
+
+Checks a running stack's access control: every protected route is called with no token, a
+garbage, expired or forged token, and as each of the four roles. It holds the expected
+policy itself and compares it with the routes in the controllers, so a new route fails
+the check until it is added here. It changes no business data.
+
+```bash
+API_URL=http://localhost:3001 SEED_USER_PASSWORD=... JWT_ACCESS_SECRET=... \
+  node scripts/check-access.js
+```
+
+Both secrets must match the ones the stack runs with. Run it against a local stack, not a
+public one: it needs the signing secret to forge its test tokens.
